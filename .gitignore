@@ -43,3 +43,7 @@ Thumbs.db
 
 # Arborescence
 arborescence.md
+
+# Secret tests
+secret_tests/
+*secret*.json
