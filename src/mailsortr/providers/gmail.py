@@ -1,0 +1,426 @@
+"""Gmail provider: OAuth connection and the MailProvider implementation.
+Fournisseur Gmail : connexion OAuth et implémentation de MailProvider.
+
+Files (client secret, token) live in the user's data folder, never in the repository.
+Les fichiers (client secret, jeton) sont dans le dossier de données de l'utilisateur, jamais dans le dépôt.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Sequence
+
+import httplib2
+from google.auth.exceptions import RefreshError, TransportError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from platformdirs import user_data_path
+
+from mailsortr.config import APP_NAME
+from mailsortr.providers.base import AuthError, MailMessage, MailProvider, ProviderError
+
+SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
+BASE_QUERY = "-in:trash -in:spam -in:sent -in:drafts"
+RETRIES = 3
+BATCH_SIZE = 1000          # Gmail limit for batchModify / limite de Gmail pour batchModify
+MAX_BODY_CHARS = 5000
+TOKEN_WARN_DAYS = 6        # "Testing" mode tokens expire after 7 days / les jetons du mode « Test » expirent après 7 jours
+
+# Labels that must never be added or removed by this app (they would archive, trash...).
+# Libellés que l'app ne doit jamais ajouter ni retirer (ils archiveraient, supprimeraient...).
+SYSTEM_LABELS = {
+    "INBOX", "UNREAD", "TRASH", "SPAM", "SENT", "DRAFT", "STARRED", "IMPORTANT", "CHAT",
+}
+
+
+# Files and connection / Fichiers et connexion
+
+def data_dir() -> Path:
+    return user_data_path(APP_NAME, appauthor=False) / "gmail"
+
+
+def client_secret_path() -> Path:
+    return data_dir() / "client_secret.json"
+
+
+def token_path() -> Path:
+    return data_dir() / "token.json"
+
+
+def _authorized_at_path() -> Path:
+    return data_dir() / "authorized_at.txt"
+
+
+def import_client_secret(source: Path) -> None:
+    """Checks and copies the file downloaded from Google Cloud.
+    Vérifie et copie le fichier téléchargé depuis Google Cloud.
+    """
+    try:
+        data = json.loads(Path(source).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ProviderError(f"Cannot read this file as JSON: {error}") from error
+
+    installed = data.get("installed") if isinstance(data, dict) else None
+    if not isinstance(installed, dict) or not installed.get("client_id") \
+            or not installed.get("client_secret"):
+        raise ProviderError(
+            "This is not a valid client secret file. In Google Cloud, create an "
+            "OAuth client of type 'Desktop app' and download its JSON file."
+        )
+
+    target = client_secret_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    _restrict(target)
+
+
+def _restrict(path: Path) -> None:
+    """Owner-only permissions (limited effect on Windows).
+    Droits limités au propriétaire (effet limité sous Windows).
+    """
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _save_token(credentials: Credentials) -> None:
+    path = token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(credentials.to_json(), encoding="utf-8")
+    _restrict(temp)
+    os.replace(temp, path)  # atomic: no half-written token / atomique : jamais de jeton à moitié écrit
+
+
+def authorize(open_browser: bool = True) -> str:
+    """Runs the Google sign-in in the browser and stores the token. Returns the address.
+    Lance la connexion Google dans le navigateur et stocke le jeton. Retourne l'adresse.
+    """
+    secret = client_secret_path()
+    if not secret.exists():
+        raise AuthError("The Google client secret file has not been imported yet.")
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(secret), SCOPES)
+    try:
+        credentials = flow.run_local_server(
+            host="localhost",
+            port=0,  # any free port / n'importe quel port libre
+            open_browser=open_browser,
+            authorization_prompt_message="Open this link in your browser:\n{url}\n",
+            success_message="MailSortr AI is connected. You can close this tab.",
+        )
+    except Exception as error:  # the OAuth libraries raise many different errors
+        raise AuthError(f"Google authorization failed: {error}") from error
+
+    _save_token(credentials)
+    _authorized_at_path().write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+    return _fetch_address(build("gmail", "v1", credentials=credentials, cache_discovery=False))
+
+
+def load_credentials() -> Credentials:
+    """Loads the stored token and refreshes it if needed.
+    Charge le jeton stocké et le rafraîchit si nécessaire.
+    """
+    path = token_path()
+    if not path.exists():
+        raise AuthError("Gmail is not connected yet.")
+    try:
+        credentials = Credentials.from_authorized_user_file(str(path), SCOPES)
+    except (ValueError, KeyError) as error:
+        raise AuthError("The stored token is unreadable. Please reconnect.") from error
+
+    if not credentials.valid:
+        if credentials.expired and credentials.refresh_token:
+            try:
+                credentials.refresh(Request())
+            except RefreshError as error:
+                raise AuthError("The token expired or was revoked. Please reconnect.") from error
+            except TransportError as error:
+                raise ProviderError("Network error while refreshing the token.") from error
+            _save_token(credentials)
+        else:
+            raise AuthError("The token is no longer valid. Please reconnect.")
+    return credentials
+
+
+def token_age_days() -> float | None:
+    """Days since the last authorization, or None if unknown.
+    Jours écoulés depuis la dernière autorisation, ou None si inconnu.
+    """
+    try:
+        text = _authorized_at_path().read_text(encoding="utf-8").strip()
+        authorized = datetime.fromisoformat(text)
+        return (datetime.now(timezone.utc) - authorized).total_seconds() / 86400
+    except (OSError, ValueError):
+        return None
+
+
+def disconnect() -> None:
+    """Deletes the local token only. Nothing is deleted in the Gmail account.
+    Supprime uniquement le jeton local. Rien n'est supprimé dans le compte Gmail.
+    """
+    for path in (token_path(), _authorized_at_path()):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def connect() -> "GmailProvider":
+    service = build("gmail", "v1", credentials=load_credentials(), cache_discovery=False)
+    return GmailProvider(service, _fetch_address(service))
+
+
+def _fetch_address(service) -> str:
+    return str(_run(service.users().getProfile(userId="me"))["emailAddress"])
+
+
+# Request helper and errors / Outil de requête et erreurs
+
+def _reason(error: HttpError) -> str:
+    try:
+        return str(json.loads(error.content)["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return "no details"
+
+
+def _run(request):
+    """Executes a Gmail request and converts errors into AuthError / ProviderError.
+    Exécute une requête Gmail et convertit les erreurs en AuthError / ProviderError.
+    """
+    try:
+        return request.execute(num_retries=RETRIES)
+    except HttpError as error:
+        status = getattr(error.resp, "status", 0)
+        reason = _reason(error)
+        if status == 401 or (status == 403 and "insufficient" in reason.lower()):
+            raise AuthError("Gmail refused the sign-in. Please reconnect.") from error
+        raise ProviderError(f"Gmail error {status}: {reason}") from error
+    except RefreshError as error:
+        raise AuthError("The token expired or was revoked. Please reconnect.") from error
+    except (OSError, TransportError, httplib2.HttpLib2Error) as error:
+        raise ProviderError(f"Network error while contacting Gmail: {error}") from error
+
+
+# Reading the body / Lecture du corps
+
+class _HTMLText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag in ("p", "div", "br", "li", "tr", "h1", "h2", "h3"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.skip:
+            self.skip -= 1
+        elif tag in ("p", "div", "li", "tr", "h1", "h2", "h3"):
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+    def text(self) -> str:
+        lines = "".join(self.parts).splitlines()
+        return "\n".join(line.strip() for line in lines if line.strip())
+
+
+def _extract(payload: dict, plain: list[str], html: list[str]) -> None:
+    """Collects text parts recursively and skips attachments.
+    Récupère les parties texte récursivement et ignore les pièces jointes.
+    """
+    if payload.get("filename"):
+        return
+    for part in payload.get("parts") or []:
+        _extract(part, plain, html)
+    data = (payload.get("body") or {}).get("data")
+    if not data:
+        return
+    text = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    mime = payload.get("mimeType", "")
+    if mime == "text/plain":
+        plain.append(text)
+    elif mime == "text/html":
+        html.append(text)
+
+
+# Provider / Fournisseur
+
+class GmailProvider(MailProvider):
+    def __init__(self, service, account: str):
+        # `service` is a Gmail API client (or a fake one in the tests).
+        # `service` est un client de l'API Gmail (ou un faux dans les tests).
+        self._service = service
+        self._account = account
+        self._labels: dict[str, str] | None = None  # lower-case name -> id
+
+    @property
+    def account(self) -> str:
+        return self._account
+
+    # Reading / Lecture
+
+    def list_message_ids(
+        self, limit: int, unread_only: bool = False, inbox_only: bool = True
+    ) -> list[str]:
+        query = BASE_QUERY
+        if inbox_only:
+            query += " in:inbox"
+        if unread_only:
+            query += " is:unread"
+
+        ids: list[str] = []
+        page_token = None
+        while len(ids) < limit:
+            response = _run(self._service.users().messages().list(
+                userId="me",
+                q=query,
+                maxResults=min(500, limit - len(ids)),
+                pageToken=page_token,
+            ))
+            ids += [m["id"] for m in response.get("messages", [])]
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+        return ids[:limit]
+
+    def get_message(self, message_id: str) -> MailMessage:
+        details = _run(self._service.users().messages().get(
+            userId="me",
+            id=message_id,
+            format="metadata",
+            metadataHeaders=["From", "Subject", "List-Unsubscribe", "Precedence"],
+        ))
+        headers = {
+            h["name"].lower(): h["value"]
+            for h in (details.get("payload") or {}).get("headers", [])
+        }
+        labels = details.get("labelIds", [])
+        try:
+            received = datetime.fromtimestamp(
+                int(details["internalDate"]) / 1000, tz=timezone.utc
+            ).isoformat()
+        except (KeyError, ValueError):
+            received = ""
+        hint = next(
+            (label.removeprefix("CATEGORY_") for label in labels if label.startswith("CATEGORY_")),
+            None,
+        )
+        return MailMessage(
+            id=message_id,
+            sender=headers.get("from", ""),
+            subject=headers.get("subject", ""),
+            received_at=received,
+            is_unread="UNREAD" in labels,
+            in_inbox="INBOX" in labels,
+            is_starred="STARRED" in labels,
+            has_unsubscribe="list-unsubscribe" in headers
+            or headers.get("precedence", "").lower() in ("bulk", "list"),
+            provider_hint=hint,
+        )
+
+    def get_body(self, message_id: str) -> str:
+        message = _run(self._service.users().messages().get(
+            userId="me", id=message_id, format="full"
+        ))
+        plain: list[str] = []
+        html: list[str] = []
+        _extract(message.get("payload") or {}, plain, html)
+        if plain:
+            text = "\n".join(plain)
+        elif html:
+            parser = _HTMLText()
+            for chunk in html:
+                parser.feed(chunk)
+            text = parser.text()
+        else:
+            text = ""
+        return text.strip()[:MAX_BODY_CHARS]
+
+    # Labels / Libellés
+
+    @staticmethod
+    def _check_label(name: str) -> None:
+        upper = name.strip().upper()
+        if upper in SYSTEM_LABELS or upper.startswith("CATEGORY_"):
+            raise ProviderError(f"Refusing to modify the system label {name!r}.")
+
+    def _label_cache(self) -> dict[str, str]:
+        if self._labels is None:
+            response = _run(self._service.users().labels().list(userId="me"))
+            self._labels = {
+                label["name"].lower(): label["id"] for label in response.get("labels", [])
+            }
+        return self._labels
+
+    def _label_id(self, name: str, create: bool) -> str | None:
+        cache = self._label_cache()
+        key = name.lower()
+        if key in cache:
+            return cache[key]
+        if not create:
+            return None
+        label = _run(self._service.users().labels().create(
+            userId="me",
+            body={"name": name, "labelListVisibility": "labelShow",
+                  "messageListVisibility": "show"},
+        ))
+        cache[key] = label["id"]
+        return label["id"]
+
+    def _modify(self, message_id: str, add: list[str] | None = None,
+                remove: list[str] | None = None) -> None:
+        body: dict = {}
+        if add:
+            body["addLabelIds"] = add
+        if remove:
+            body["removeLabelIds"] = remove
+        _run(self._service.users().messages().modify(userId="me", id=message_id, body=body))
+
+    def add_label(self, message_id: str, label: str) -> None:
+        self._check_label(label)
+        self._modify(message_id, add=[self._label_id(label, create=True)])
+
+    def remove_label(self, message_id: str, label: str) -> None:
+        self._check_label(label)
+        label_id = self._label_id(label, create=False)
+        if label_id:  # unknown label: nothing to remove / libellé inconnu : rien à retirer
+            self._modify(message_id, remove=[label_id])
+
+    # Archive and read state / Archivage et statut lu
+
+    def archive(self, message_id: str) -> None:
+        self._modify(message_id, remove=["INBOX"])
+
+    def unarchive(self, message_id: str) -> None:
+        self._modify(message_id, add=["INBOX"])
+
+    def mark_read(self, message_id: str) -> None:
+        self._modify(message_id, remove=["UNREAD"])
+
+    def mark_unread(self, message_id: str) -> None:
+        self._modify(message_id, add=["UNREAD"])
+
+    def mark_read_many(self, message_ids: Sequence[str]) -> None:
+        ids = list(message_ids)
+        for start in range(0, len(ids), BATCH_SIZE):
+            _run(self._service.users().messages().batchModify(
+                userId="me",
+                body={"ids": ids[start:start + BATCH_SIZE], "removeLabelIds": ["UNREAD"]},
+            ))
