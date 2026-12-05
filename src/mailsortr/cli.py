@@ -6,7 +6,7 @@ Sûr par défaut : `sort` et `mark-read` ne font que simuler sans --apply.
 """
 
 from __future__ import annotations
-
+from dataclasses import replace
 import argparse
 import signal
 import sys
@@ -78,9 +78,11 @@ def _make_sorter(config, need_ai: bool = True) -> Sorter:
     if need_ai:
         classifier.version()  # raises OllamaUnavailable if Ollama is not running
         if not classifier.has_model():
+            installed = classifier.list_models()
+            hint = f" Installed models: {', '.join(installed)}." if installed else ""
             raise OllamaError(
-                f"The model {config.llm.model!r} is not installed. "
-                f"Run: mailsortr pull {config.llm.model}"
+                f"The model {config.llm.model!r} is not installed.{hint} "
+                f"Change it in your config, or run: mailsortr pull {config.llm.model}"
             )
     return Sorter(config, gmail.connect(), classifier, storage)
 
@@ -226,6 +228,8 @@ def cmd_pull(args) -> int:
 
 def cmd_sort(args) -> int:
     config = _load(args)
+    if args.model:
+        config = replace(config, llm=replace(config.llm, model=args.model))
     sorter = _make_sorter(config)
 
     started = time.monotonic()
@@ -372,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_pull)
 
     p = sub.add_parser("sort", help="classify and label emails (simulation unless --apply)")
+    p.add_argument("--model", help="use this model instead of the one in the config")
     p.add_argument("--limit", type=int, help="number of emails to sort (default: max_mails from the config)")
     p.add_argument("--archive", action="store_true", help="also archive the categories marked archivable")
     p.add_argument("--apply", action="store_true", help="really change the mailbox (default: simulation)")

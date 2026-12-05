@@ -82,3 +82,18 @@ def test_history_and_purge(env, capsys):
     assert "#1" in capsys.readouterr().out
     assert cli.main(["--config", config, "history", "--purge", "--yes"]) == 0
     assert storage.list_runs() == []
+
+def test_model_option_overrides_config(env, monkeypatch):
+    # --model replaces the configured model for this run only.
+    # --model remplace le modèle configuré pour ce passage uniquement.
+    _, _, config = env
+    seen = {}
+    original = cli._make_sorter
+
+    def spy(cfg, need_ai=True):
+        seen["model"] = cfg.llm.model
+        return original(cfg, need_ai)
+
+    monkeypatch.setattr(cli, "_make_sorter", spy)
+    cli.main(["--config", config, "sort", "--model", "other:1b"])
+    assert seen["model"] == "other:1b"
