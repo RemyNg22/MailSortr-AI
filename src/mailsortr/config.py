@@ -178,10 +178,11 @@ def load_config(path: Path | None = None) -> AppConfig:
     return parse_config(data)
 
 
-def save_config(config: AppConfig, path: Path | None = None) -> None:
-    path = path or default_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = {
+def config_to_dict(config: AppConfig) -> dict:
+    """Plain dictionary of a configuration (for the YAML file and the web API).
+    Dictionnaire simple d'une configuration (pour le fichier YAML et l'API web).
+    """
+    return {
         "language": config.language,
         "label_prefix": config.label_prefix,
         "max_mails": config.max_mails,
@@ -196,5 +197,10 @@ def save_config(config: AppConfig, path: Path | None = None) -> None:
             for c in config.categories
         ],
     }
+
+
+def save_config(config: AppConfig, path: Path | None = None) -> None:
+    path = path or default_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as file:
-        yaml.safe_dump(data, file, allow_unicode=True, sort_keys=False)
+        yaml.safe_dump(config_to_dict(config), file, allow_unicode=True, sort_keys=False)

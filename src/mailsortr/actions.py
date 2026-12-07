@@ -81,6 +81,17 @@ class UndoReport:
     failed: int = 0
     cancelled: bool = False
 
+def can_archive(message: MailMessage, category: Category) -> bool:
+    """Archiving safety rules. All conditions must be true.
+    Règles de sécurité de l'archivage. Toutes les conditions doivent être vraies.
+    """
+    return bool(
+        category.archive
+        and category.id != FALLBACK_ID
+        and message.in_inbox
+        and not message.is_starred
+    )
+
 
 class Sorter:
     def __init__(self, config: AppConfig, provider: MailProvider, classifier, storage: Storage):
@@ -97,16 +108,9 @@ class Sorter:
     def label_for(self, category: Category) -> str:
         return f"{self.config.label_prefix}/{category.name}"
 
+    
     def should_archive(self, message: MailMessage, category: Category) -> bool:
-        """Archiving safety rules. All conditions must be true.
-        Règles de sécurité de l'archivage. Toutes les conditions doivent être vraies.
-        """
-        return bool(
-            category.archive
-            and category.id != FALLBACK_ID
-            and message.in_inbox
-            and not message.is_starred
-        )
+        return can_archive(message, category)
 
     def correct(self, proposal: Proposal, category_id: str) -> Proposal:
         """The user changes a category in the review screen. The AI will never overwrite it.
