@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="mailsortr-token" content="__TOKEN__">
+  <title>MailSortr AI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>MailSortr AI</h1>
+    <div class="status">
+      <span id="status-ollama" class="badge"></span>
+      <span id="status-gmail" class="badge"></span>
+      <button id="reconnect" class="small needs-idle" data-i18n="status.reconnect" hidden></button>
+    </div>
+    <label class="lang">
+      <span class="visually-hidden" data-i18n="lang.label"></span>
+      <select id="lang">
+        <option value="en">English</option>
+        <option value="fr">Français</option>
+      </select>
+    </label>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+  <div id="token-warning" class="banner warn" hidden></div>
+
+  <section id="progress" class="card" hidden>
+    <p id="progress-text"></p>
+    <progress id="progress-bar" max="1"></progress>
+    <p class="hint" data-i18n="progress.keepOpen"></p>
+    <button id="cancel" class="secondary" data-i18n="progress.cancel"></button>
+  </section>
+
+  <section id="setup" class="card" hidden>
+    <h2 data-i18n="setup.title"></h2>
+    <p data-i18n="setup.intro"></p>
+
+    <div id="setup-config" class="step" hidden>
+      <h3 data-i18n="setup.config.title"></h3>
+      <p id="setup-config-text"></p>
+      <select id="setup-language">
+        <option value="en">English</option>
+        <option value="fr">Français</option>
+      </select>
+      <button id="setup-create" class="primary needs-idle" data-i18n="setup.config.create"></button>
+    </div>
+
+    <div id="setup-ollama" class="step" hidden>
+      <h3 data-i18n="setup.ollama.title"></h3>
+      <p id="setup-ollama-text"></p>
+      <p id="setup-ollama-install" hidden>
+        <a href="https://ollama.com/download" target="_blank" rel="noopener" data-i18n="setup.ollama.download"></a>
+      </p>
+      <div id="setup-model" hidden>
+        <button id="setup-pull" class="primary needs-idle" data-i18n="setup.model.pull"></button>
+        <span id="setup-installed-row" hidden>
+          <span data-i18n="setup.or"></span>
+          <select id="setup-installed"></select>
+          <button id="setup-use" class="needs-idle" data-i18n="setup.model.use"></button>
+        </span>
+      </div>
+      <button id="setup-recheck" class="secondary" data-i18n="setup.recheck"></button>
+    </div>
+
+    <div id="setup-gmail" class="step" hidden>
+      <h3 data-i18n="setup.gmail.title"></h3>
+      <p data-i18n="setup.gmail.help"></p>
+      <p><a href="https://console.cloud.google.com/" target="_blank" rel="noopener" data-i18n="setup.gmail.console"></a></p>
+      <div id="setup-secret" hidden>
+        <input type="file" id="secret-file" accept=".json,application/json">
+        <button id="secret-import" class="primary needs-idle" data-i18n="setup.gmail.import"></button>
+      </div>
+      <button id="setup-connect" class="primary needs-idle" data-i18n="setup.gmail.connect" hidden></button>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="sort" data-i18n="tab.sort"></button>
+    <button class="tab" data-tab="history" data-i18n="tab.history"></button>
+  </nav>
+
+  <main>
+    <section id="tab-sort">
+      <div class="card">
+        <h2 data-i18n="sort.title"></h2>
+        <p class="hint warn" data-i18n="sort.keepOpen"></p>
+        <div class="row">
+          <label><span data-i18n="sort.limit"></span> <input id="limit" type="number" min="1" max="1000" value="50"></label>
+          <label><input id="unread-only" type="checkbox"> <span data-i18n="sort.unreadOnly"></span></label>
+          <label><input id="fresh" type="checkbox"> <span data-i18n="sort.fresh"></span></label>
+        </div>
+        <button id="sort" class="primary needs-idle needs-ready" data-i18n="sort.start"></button>
+      </div>
+
+      <div id="review" class="card" hidden>
+        <h2 data-i18n="review.title"></h2>
+        <p id="review-count"></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="review.sender"></th>
+                <th data-i18n="review.subject"></th>
+                <th data-i18n="review.category"></th>
+                <th data-i18n="review.archiveCol"></th>
+              </tr>
+            </thead>
+            <tbody id="proposal-rows"></tbody>
+          </table>
+        </div>
+        <div class="row">
+          <label><input id="archive" type="checkbox"> <span data-i18n="review.archive"></span></label>
+          <label><input id="simulate" type="checkbox" checked> <span data-i18n="review.simulate"></span></label>
+        </div>
+        <button id="apply" class="primary needs-idle" data-i18n="review.apply"></button>
+      </div>
+
+      <div id="result" class="card" hidden>
+        <p id="result-text"></p>
+        <button id="undo-last" class="secondary needs-idle" data-i18n="result.undo" hidden></button>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="markread.title"></h2>
+        <p data-i18n="markread.help"></p>
+        <label><input id="mr-simulate" type="checkbox" checked> <span data-i18n="review.simulate"></span></label>
+        <button id="markread" class="needs-idle needs-ready" data-i18n="markread.start"></button>
+      </div>
+    </section>
+
+    <section id="tab-history" hidden>
+      <div class="card">
+        <div class="row between">
+          <h2 data-i18n="history.title"></h2>
+          <button id="purge" class="secondary needs-idle" data-i18n="history.purge"></button>
+        </div>
+        <p id="history-empty" data-i18n="history.empty" hidden></p>
+        <div class="table-wrap">
+          <table id="history-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th data-i18n="history.col.date"></th>
+                <th data-i18n="history.col.mode"></th>
+                <th data-i18n="history.col.type"></th>
+                <th data-i18n="history.col.status"></th>
+                <th data-i18n="history.col.applied"></th>
+                <th data-i18n="history.col.undone"></th>
+                <th data-i18n="history.col.failed"></th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="details" class="card" hidden>
+        <h3 id="details-title"></h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="details.col.state"></th>
+                <th data-i18n="details.col.type"></th>
+                <th data-i18n="details.col.detail"></th>
+                <th data-i18n="details.col.subject"></th>
+              </tr>
+            </thead>
+            <tbody id="details-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

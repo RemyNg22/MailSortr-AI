@@ -210,3 +210,21 @@ def test_auth_error_is_reported_by_the_job(api):
     api.post("/api/apply", {"simulate": False})
     job = api.job()
     assert job["state"] == "failed" and job["error_code"] == "auth"
+
+
+def test_page_needs_the_token_then_a_cookie(api):
+    assert api.client.get("/").status_code == 403
+    response = api.client.get(f"/?t={TOKEN}")
+    page = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert TOKEN in page and "__TOKEN__" not in page
+    cookie = response.headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    assert api.client.get("/").status_code == 200  # reload: the cookie is enough / rechargement : le cookie suffit
+
+
+def test_security_headers_are_sent(api):
+    response = api.client.get("/static/app.js")
+    assert response.status_code == 200
+    assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"

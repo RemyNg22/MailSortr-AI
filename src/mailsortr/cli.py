@@ -347,6 +347,13 @@ def cmd_history(args) -> int:
     return 0
 
 
+def cmd_ui(args) -> int:
+    from mailsortr.web.server import run  # imported here: the CLI stays fast without the web part
+
+    run(config_path=_config_path(args), port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
 # Entry point / Point d'entrée
 
 def build_parser() -> argparse.ArgumentParser:
@@ -402,6 +409,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true")
     p.set_defaults(func=cmd_history)
 
+    p = sub.add_parser("ui", help="open the web interface in your browser")
+    p.add_argument("--port", type=int, help="port to listen on (default: any free port)")
+    p.add_argument("--no-browser", action="store_true", help="print the address instead of opening it")
+    p.set_defaults(func=cmd_ui)
+
     return parser
 
 
@@ -415,10 +427,10 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw)
     if not getattr(args, "func", None):
-        parser.print_help()
-        return 0
+        args = parser.parse_args(raw + ["ui"])
 
     try:
         return args.func(args) or 0

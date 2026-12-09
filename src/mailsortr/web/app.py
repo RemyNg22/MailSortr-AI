@@ -6,7 +6,7 @@ Accessible uniquement depuis cet ordinateur : les requêtes exigent un jeton de 
 """
 
 from __future__ import annotations
-
+from flask import Flask, Response, jsonify, request
 import hmac
 import re
 import secrets
@@ -40,6 +40,8 @@ from mailsortr.web.jobs import JobManager, error_code, public_message
 TOKEN_HEADER = "X-MailSortr-Token"
 ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}
 MAX_UPLOAD_BYTES = 1_000_000
+STATIC_DIR = Path(__file__).parent / "static"
+COOKIE_NAME = "mailsortr_session"
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 STATUS = {
     "auth": 401, "ollama": 503, "busy": 409, "config": 400,
@@ -163,6 +165,9 @@ class AppState:
 
 # Small helpers / Petits outils
 
+def _token_ok(sent: str, expected: str) -> bool:
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
 def _error(code: str, message: str, status: int):
     return jsonify(error={"code": code, "message": message}), status
 
@@ -209,7 +214,7 @@ def _proposal_json(proposal: Proposal, categories: dict) -> dict:
 # Application
 def create_app(state: AppState | None = None) -> Flask:
     state = state or AppState()
-    app = Flask(__name__)
+    app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     app.extensions["mailsortr"] = state
 
@@ -221,10 +226,35 @@ def create_app(state: AppState | None = None) -> Flask:
         if hostname not in ALLOWED_HOSTNAMES:
             return _error("forbidden", "Unexpected host name.", 403)
         if request.path.startswith("/api/"):
-            sent = request.headers.get(TOKEN_HEADER, "")
-            if not hmac.compare_digest(sent.encode("utf-8"), state.token.encode("utf-8")):
+            if not _token_ok(request.headers.get(TOKEN_HEADER, ""), state.token):
                 return _error("forbidden", "Missing or invalid session token.", 403)
 
+    @app.after_request
+    def security_headers(response):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/")
+    def index():
+        # The address printed in the terminal carries the token; it is then kept in a cookie.
+        # L'adresse affichée dans le terminal porte le jeton ; il est ensuite gardé dans un cookie.
+        supplied = request.args.get("t") or request.cookies.get(COOKIE_NAME, "")
+        if not _token_ok(supplied, state.token):
+            return Response(
+                "Open MailSortr AI with the address shown in the terminal.",
+                403, mimetype="text/plain",
+            )
+        page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        response = Response(page.replace("__TOKEN__", state.token), mimetype="text/html")
+        response.set_cookie(COOKIE_NAME, state.token, httponly=True, samesite="Strict")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    
     @app.errorhandler(Exception)
     def on_error(error):
         if isinstance(error, HTTPException):
