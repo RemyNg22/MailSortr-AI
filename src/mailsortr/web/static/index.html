@@ -80,6 +80,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="sort" data-i18n="tab.sort"></button>
     <button class="tab" data-tab="history" data-i18n="tab.history"></button>
+    <button class="tab" data-tab="models" data-i18n="tab.models"></button>
   </nav>
 
   <main>
@@ -173,6 +174,33 @@
             <tbody id="details-rows"></tbody>
           </table>
         </div>
+      </div>
+    </section>
+    <section id="tab-models" hidden>
+      <div class="card">
+        <h2 data-i18n="models.title"></h2>
+        <p class="hint" data-i18n="models.intro"></p>
+        <p id="models-current"></p>
+        <p id="models-empty" hidden></p>
+        <div id="models-installed-row" class="row" hidden>
+          <label><span data-i18n="models.installed"></span> <select id="models-installed"></select></label>
+          <button id="models-use" class="primary needs-idle" data-i18n="models.use"></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 data-i18n="models.download.title"></h3>
+        <p class="hint" data-i18n="models.download.help"></p>
+        <div class="row">
+          <input id="models-name" list="models-suggestions" type="text" placeholder="qwen3:4b" autocomplete="off">
+          <datalist id="models-suggestions"></datalist>
+          <button id="models-pull" class="primary needs-idle" data-i18n="models.download.start"></button>
+        </div>
+        <p>
+          <a href="https://ollama.com/download" target="_blank" rel="noopener" data-i18n="setup.ollama.download"></a>
+          ·
+          <a href="https://ollama.com/library" target="_blank" rel="noopener" data-i18n="models.linkLibrary"></a>
+        </p>
       </div>
     </section>
   </main>

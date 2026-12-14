@@ -117,5 +117,20 @@
   "actionstatus.UNDONE": "Annulée",
   "actiontype.LABEL": "Libellé",
   "actiontype.ARCHIVE": "Archivage",
-  "actiontype.MARK_READ": "Marquage lu"
+  "actiontype.MARK_READ": "Marquage lu",
+  "tab.models": "Modèles",
+  "models.title": "Modèle d’IA",
+  "models.intro": "L’IA tourne sur ton ordinateur via Ollama. Un gros modèle est en général plus précis mais plus lent, et demande plus de mémoire. Commence petit. Après un changement de modèle, coche « Redemander à l’IA » pour retrier les e-mails déjà classés.",
+  "models.current": "Modèle actuel : {model}",
+  "models.installed": "Modèles installés",
+  "models.use": "Utiliser ce modèle",
+  "models.empty": "Aucun modèle n’est installé. Télécharges-en un ci-dessous.",
+  "models.download.title": "Télécharger un autre modèle",
+  "models.download.help": "Saisis un nom de modèle, par exemple qwen3:4b. Un modèle pèse plusieurs gigaoctets : vérifie d’abord son nom exact et sa taille dans le catalogue.",
+  "models.download.start": "Télécharger",
+  "models.noname": "Saisis d’abord un nom de modèle.",
+  "models.pulled": "{model} est téléchargé. Sélectionne-le ci-dessus puis clique sur « Utiliser ce modèle ».",
+  "models.confirmClear": "Changer de modèle efface les e-mails actuellement proposés dans la revue. Continuer ?",
+  "models.changed": "Le modèle est maintenant {model}.",
+  "models.linkLibrary": "Parcourir le catalogue de modèles"
 }

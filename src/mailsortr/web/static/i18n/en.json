@@ -117,5 +117,20 @@
   "actionstatus.UNDONE": "Undone",
   "actiontype.LABEL": "Label",
   "actiontype.ARCHIVE": "Archive",
-  "actiontype.MARK_READ": "Mark as read"
+  "actiontype.MARK_READ": "Mark as read",
+  "tab.models": "Models",
+  "models.title": "AI model",
+  "models.intro": "The AI runs on your computer through Ollama. A bigger model is usually more accurate but slower and needs more memory. Start small. After changing the model, tick “Ask the AI again” to re-sort emails that were already classified.",
+  "models.current": "Current model: {model}",
+  "models.installed": "Installed models",
+  "models.use": "Use this model",
+  "models.empty": "No model is installed yet. Download one below.",
+  "models.download.title": "Download another model",
+  "models.download.help": "Type a model name, for example qwen3:4b. Models weigh several gigabytes: check the exact name and the size in the library first.",
+  "models.download.start": "Download",
+  "models.noname": "Type a model name first.",
+  "models.pulled": "{model} is downloaded. Select it above and click “Use this model”.",
+  "models.confirmClear": "Changing the model clears the emails currently proposed for review. Continue?",
+  "models.changed": "The model is now {model}.",
+  "models.linkLibrary": "Browse the model library"
 }

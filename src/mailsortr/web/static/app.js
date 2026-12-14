@@ -8,6 +8,7 @@ const token = document.querySelector('meta[name="mailsortr-token"]').content;
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const WITH_DETAIL = new Set(["config", "invalid", "provider", "ollama", "http"]);
+const SUGGESTED_MODELS = ["qwen3:4b", "qwen3.5:9b", "gemma3:4b", "gpt-oss:20b"];
 
 let strings = {};
 let lang = "en";
@@ -211,6 +212,9 @@ async function afterJob(job) {
     case "authorize":
       if (job.state === "done") showBanner(t("setup.gmail.connected", { account: result.account }), "info");
       break;
+    case "pull":
+      if (job.state === "done") showBanner(t("models.pulled", { model: result.model }), "info");
+      break;
     default:
       break;
   }
@@ -239,6 +243,7 @@ async function refreshState() {
   s.ready = s.config.valid && s.ollama.running && s.ollama.model_installed && s.gmail.connected;
   renderStatus();
   renderSetup();
+  renderModels();
   updateButtons();
 
   // The page was reloaded while a job was running / La page a été rechargée pendant une tâche
@@ -327,20 +332,50 @@ async function createConfig() {
   await refreshState();
 }
 
-async function pullModel() {
-  await afterJob(await startJob("/api/models/pull", { model: appState.ollama.model }));
+async function pullModel(name) {
+  await afterJob(await startJob("/api/models/pull", { model: name }));
 }
 
-async function useModel() {
+async function pullFromModels() {
+  const name = $("models-name").value.trim();
+  if (!name) {
+    showBanner(t("models.noname"));
+    return;
+  }
+  await pullModel(name);
+}
+
+async function useModel(model) {
+  if (!model) return;
+  if (appState.proposals > 0 && !confirm(t("models.confirmClear"))) return;
   try {
     const { config } = await api("/api/config");
-    config.llm.model = $("setup-installed").value;
+    if (!config) {
+      showBanner(t("setup.config.missing"));
+      return;
+    }
+    config.llm.model = model;
     await api("/api/config", { method: "PUT", json: config });
   } catch (error) {
     handleError(error);
     return;
   }
+  showBanner(t("models.changed", { model }), "info");
   await refreshState();
+  await loadProposals();
+}
+
+function renderModels() {
+  const s = appState;
+  if (!s) return;
+  const installed = s.ollama.installed_models;
+  $("models-current").textContent = t("models.current", { model: s.ollama.model });
+  $("models-installed").replaceChildren(
+    ...installed.map((name) => new Option(name, name, false, name === s.ollama.model)),
+  );
+  $("models-installed-row").hidden = installed.length === 0;
+  $("models-empty").hidden = installed.length > 0;
+  $("models-empty").textContent = s.ollama.running ? t("models.empty") : t("setup.ollama.down");
 }
 
 async function importSecret() {
@@ -546,6 +581,7 @@ function selectTab(name) {
   });
   $("tab-sort").hidden = name !== "sort";
   $("tab-history").hidden = name !== "history";
+  $("tab-models").hidden = name !== "models";
   if (name === "history") loadHistory();
 }
 
@@ -555,6 +591,7 @@ function wire() {
     $("setup-language").value = lang;
     renderStatus();
     renderSetup();
+    renderModels();
     await loadProposals();
     if (activeTab === "history") await loadHistory();
   });
@@ -569,8 +606,15 @@ function wire() {
   $("cancel").addEventListener("click", () => api("/api/job/cancel", { json: {} }).catch(handleError));
   $("reconnect").addEventListener("click", connectGmail);
   $("setup-create").addEventListener("click", createConfig);
-  $("setup-pull").addEventListener("click", pullModel);
-  $("setup-use").addEventListener("click", useModel);
+  $("setup-pull").addEventListener("click", () => pullModel(appState.ollama.model));
+  $("setup-use").addEventListener("click", () => useModel($("setup-installed").value));
+  $("models-use").addEventListener("click", () => useModel($("models-installed").value));
+  $("models-pull").addEventListener("click", pullFromModels);
+  for (const name of SUGGESTED_MODELS) {
+    const option = document.createElement("option");
+    option.value = name;
+    $("models-suggestions").append(option);
+  }
   $("setup-recheck").addEventListener("click", refreshState);
   $("secret-import").addEventListener("click", importSecret);
   $("setup-connect").addEventListener("click", connectGmail);
