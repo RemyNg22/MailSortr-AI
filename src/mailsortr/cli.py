@@ -353,6 +353,13 @@ def cmd_ui(args) -> int:
     run(config_path=_config_path(args), port=args.port, open_browser=not args.no_browser)
     return 0
 
+def cmd_selfcheck(args) -> int:
+    from mailsortr.selfcheck import run_checks  # imported here: not needed for normal use
+
+    results = run_checks()
+    for name, passed, detail in results:
+        print(f"{'OK  ' if passed else 'FAIL'} {name}" + (f" ({detail})" if detail else ""))
+    return 0 if all(passed for _, passed, _ in results) else 1
 
 # Entry point / Point d'entrée
 
@@ -414,7 +421,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-browser", action="store_true", help="print the address instead of opening it")
     p.set_defaults(func=cmd_ui)
 
+    sub.add_parser(
+        "selfcheck", help="check that this installation is complete (used on the packaged app)"
+    ).set_defaults(func=cmd_selfcheck)
+
     return parser
+
+
 
 
 def main(argv: list[str] | None = None) -> int:
