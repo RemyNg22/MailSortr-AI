@@ -78,6 +78,7 @@ def _web_server() -> str:
 
         session = requests.Session()
         session.trust_env = False  # ignore any system proxy / ignorer tout proxy du système
+        session.headers["Connection"] = "close"
         base = f"http://{HOST}:{port}"
         try:
             page = session.get(f"{base}/", params={"t": state.token}, timeout=10)
@@ -85,6 +86,10 @@ def _web_server() -> str:
                 raise RuntimeError(f"the page answered {page.status_code}")
             session.get(f"{base}/static/i18n/fr.json", timeout=10).json()
         finally:
+            session.close()
+            # Finish pending requests before closing the socket.
+            # Terminer les requêtes en cours avant de fermer la socket.
+            server.task_dispatcher.shutdown()
             server.close()
             thread.join(5)
     return ""
