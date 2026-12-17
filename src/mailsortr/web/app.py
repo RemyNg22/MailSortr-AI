@@ -8,6 +8,7 @@ Accessible uniquement depuis cet ordinateur : les requêtes exigent un jeton de 
 from __future__ import annotations
 from flask import Flask, Response, jsonify, request
 import hmac
+from itertools import islice
 import re
 import secrets
 import tempfile
@@ -35,6 +36,7 @@ from mailsortr.defaults import default_config
 from mailsortr.providers import gmail
 from mailsortr.providers.base import ProviderError
 from mailsortr.storage import Storage
+from mailsortr.web.scan import Scan
 from mailsortr.web.jobs import JobManager, error_code, public_message
 
 TOKEN_HEADER = "X-MailSortr-Token"
@@ -122,15 +124,18 @@ class AppState:
                 )
         return Sorter(config, self.provider(), classifier, self.storage)
 
-    # Proposals (kept in memory only)
+    def scan(self):
+        return Scan(self.storage, self.provider().account)
+
+    # Review / Vérification
 
     def set_proposals(self, proposals) -> None:
         with self._proposal_lock:
             self._proposals = {p.message.id: p for p in proposals}
 
-    def list_proposals(self) -> list[Proposal]:
+    def list_proposals(self, offset=0) -> list[Proposal]:
         with self._proposal_lock:
-            return list(self._proposals.values())
+            return list(islice(self._proposals.values(), offset, None))
 
     def get_proposal(self, message_id: str) -> Proposal:
         with self._proposal_lock:
@@ -207,6 +212,8 @@ def _proposal_json(proposal: Proposal, categories: dict) -> dict:
         "from_cache": proposal.from_cache,
         # Would this mail leave the inbox if the user asks to archive?
         # Ce mail quitterait-il la boîte de réception si l'utilisateur demande l'archivage ?
+        "can_archive": message.in_inbox and not message.is_starred and category is not None
+                       and category.id != "UNSURE",
         "archivable": bool(category and can_archive(message, category)),
     }
 
@@ -320,9 +327,16 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.put("/api/config")
     def put_config():
+        if state.jobs.is_running():
+            raise BusyError("Wait for the current operation.")
         config = parse_config(request.get_json(silent=True))  # raises ConfigError if invalid
         save_config(config, state.config_path)
-        state.clear_proposals()  # categories may have changed / les catégories ont pu changer
+        valid = {c.id for c in config.all_categories}
+        for item in state.list_proposals():
+            if item.category_id not in valid:
+                replacement = Proposal(item.message, "UNSURE")
+                state.replace_proposal(replacement)
+                state.scan().save(item.message.id, replacement)
         return jsonify(config=config_to_dict(config))
 
     # AI models / Modèles d'IA
@@ -390,6 +404,31 @@ def create_app(state: AppState | None = None) -> Flask:
 
     # Sorting and review / Tri et revue
 
+    @app.get("/api/scan")
+    def scan_status():
+        with state.storage._connect() as db:
+            saved = db.execute("SELECT 1 FROM scans LIMIT 1").fetchone()
+        if not saved or (state._provider is None and not gmail.token_path().exists()):
+            return jsonify(scan=None)
+        return jsonify(scan=state.scan().status())
+
+    @app.post("/api/scan/restore")
+    def restore_scan():
+        if state.jobs.is_running():
+            raise BusyError("Wait for the current operation.")
+        scan = state.scan()
+        scan.reconcile()
+        state.set_proposals(scan.restore(state.require_config()))
+        return jsonify(ok=True)
+
+    @app.post("/api/scan/discard")
+    def discard_scan():
+        if state.jobs.is_running():
+            raise BusyError("Wait for the current operation.")
+        state.scan().discard()
+        state.clear_proposals()
+        return jsonify(ok=True)
+
     @app.post("/api/sort")
     def start_sort():
         body = _body()
@@ -397,17 +436,16 @@ def create_app(state: AppState | None = None) -> Flask:
         unread_only = _opt_bool(body.get("unread_only"), "unread_only") or False
         fresh = _opt_bool(body.get("fresh"), "fresh") or False
 
+        scope = body.get("scope", "limited")
+        if scope not in ("limited", "all", "inbox"):
+            raise ValueError("Invalid scope.")
+        resume = _opt_bool(body.get("resume"), "resume")
+        options = dict(scope=scope, unread=unread_only, fresh=fresh,
+                       limit=(limit or state.require_config().max_mails) if scope == "limited" else None)
+
         def work(ctx):
             sorter = state.sorter()
-            result = sorter.classify(
-                limit=limit, unread_only=unread_only, use_cache=not fresh,
-                progress=ctx.progress, cancel=ctx.cancelled,
-            )
-            state.set_proposals(result.proposals)  # kept even if cancelled / conservées même si annulé
-            return {
-                "count": len(result.proposals), "skipped": result.skipped,
-                "failed": result.failed, "cancelled": result.cancelled,
-            }
+            return state.scan().run(sorter, None if resume else options, ctx, state)
 
         return start("sort", work)
 
@@ -416,7 +454,8 @@ def create_app(state: AppState | None = None) -> Flask:
         config = state.require_config()
         categories = {c.id: c for c in config.all_categories}
         return jsonify(
-            proposals=[_proposal_json(p, categories) for p in state.list_proposals()],
+            proposals=[_proposal_json(p, categories) for p in
+                       state.list_proposals(max(0, request.args.get("offset", 0, type=int)))],
             categories=[
                 {"id": c.id, "name": c.name, "archive": c.archive}
                 for c in config.all_categories
@@ -425,11 +464,14 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.post("/api/proposals/<message_id>/correct")
     def correct_proposal(message_id):
+        if state.jobs.is_running():
+            raise BusyError("Pause the scan first.")
         category_id = _body().get("category_id")
         proposal = state.get_proposal(message_id)  # ValueError if unknown / ValueError si inconnue
         sorter = state.sorter(need_ai=False)
         corrected = sorter.correct(proposal, str(category_id))  # ValueError if unknown category
         state.replace_proposal(corrected)
+        state.scan().save(message_id, corrected)
         categories = {c.id: c for c in state.require_config().all_categories}
         return jsonify(proposal=_proposal_json(corrected, categories))
 
@@ -444,19 +486,30 @@ def create_app(state: AppState | None = None) -> Flask:
         ):
             raise ValueError("ids must be a list of strings")
         selected = state.select_proposals(ids)
+        if ids is not None and (len(ids) != len(set(ids)) or len(ids) != len(selected)):
+            raise ValueError("Invalid selection.")
+        manual = body.get("archive_ids")
+        if manual is not None:
+            allowed = {p.message.id for p in selected if p.message.in_inbox
+                       and not p.message.is_starred and p.category_id != "UNSURE"}
+            if not isinstance(manual, list) or not all(isinstance(i, str) and i in allowed for i in manual):
+                raise ValueError("Invalid archive selection.")
+            manual = set(manual)
         if not selected:
             raise ValueError("There is nothing to apply. Run a sort first.")
 
         def work(ctx):
             sorter = state.sorter(need_ai=False)
             report = sorter.apply(
-                selected, archive=archive, simulate=simulate,
+                selected, archive=archive, archive_ids=manual, simulate=simulate,
                 progress=ctx.progress, cancel=ctx.cancelled,
             )
             # A simulation keeps the proposals so the user can then apply them for real.
             # Une simulation garde les propositions pour pouvoir les appliquer ensuite pour de vrai.
-            if not report.simulate and not report.cancelled:
-                state.remove_proposals([p.message.id for p in selected])
+            if not report.simulate:
+                scan = state.scan()
+                scan.reconcile()
+                state.set_proposals(scan.restore(sorter.config))
             return {
                 "run_id": report.run_id, "simulate": report.simulate,
                 "labeled": report.labeled, "archived": report.archived,
@@ -519,6 +572,7 @@ def create_app(state: AppState | None = None) -> Flask:
         if state.jobs.is_running():
             raise BusyError("Another operation is already running. Wait for it to finish.")
         state.storage.purge_history()
+        state.clear_proposals()
         return jsonify(ok=True)
 
     # Current job / Tâche en cours

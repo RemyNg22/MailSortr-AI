@@ -42,6 +42,21 @@ INTERRUPTED = "INTERRUPTED"
 RUN_FAILED = "FAILED"
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS scans (
+    account TEXT PRIMARY KEY,
+    options TEXT NOT NULL,
+    listed INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS scan_items (
+    account TEXT NOT NULL REFERENCES scans(account) ON DELETE CASCADE,
+    gmail_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    proposal TEXT,
+    PRIMARY KEY (account, gmail_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scan_items ON scan_items(account, state);
+
 CREATE TABLE IF NOT EXISTS classifications (
     account     TEXT NOT NULL,
     gmail_id    TEXT NOT NULL,
@@ -377,3 +392,4 @@ class Storage:
             connection.execute("DELETE FROM actions")
             connection.execute("DELETE FROM runs")
             connection.execute("DELETE FROM classifications")
+            connection.execute("DELETE FROM scans")

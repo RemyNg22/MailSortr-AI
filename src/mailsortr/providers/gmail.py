@@ -279,26 +279,32 @@ class GmailProvider(MailProvider):
     def list_message_ids(
         self, limit: int, unread_only: bool = False, inbox_only: bool = True
     ) -> list[str]:
+        ids = []
+        for page in self.message_pages(unread_only, inbox_only, min(500, limit)):
+            ids.extend(page)
+            if len(ids) >= limit:
+                break
+        return ids[:limit]
+
+    def message_pages(self, unread_only=False, inbox_only=True, size=500):
         query = BASE_QUERY
         if inbox_only:
             query += " in:inbox"
         if unread_only:
             query += " is:unread"
 
-        ids: list[str] = []
         page_token = None
-        while len(ids) < limit:
+        while True:
             response = _run(self._service.users().messages().list(
                 userId="me",
                 q=query,
-                maxResults=min(500, limit - len(ids)),
+                maxResults=size,
                 pageToken=page_token,
             ))
-            ids += [m["id"] for m in response.get("messages", [])]
+            yield [m["id"] for m in response.get("messages", [])]
             page_token = response.get("nextPageToken")
             if not page_token:
                 break
-        return ids[:limit]
 
     def get_message(self, message_id: str) -> MailMessage:
         details = _run(self._service.users().messages().get(

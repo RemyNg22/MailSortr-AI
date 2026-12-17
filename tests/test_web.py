@@ -228,3 +228,106 @@ def test_security_headers_are_sent(api):
     assert response.status_code == 200
     assert "default-src 'self'" in response.headers["Content-Security-Policy"]
     assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+def test_manual_archive_and_partial_selection(api):
+    sort_all(api)
+    for mid in ("m3", "m4", "missing"):
+        assert api.post("/api/apply", {"ids": [mid], "archive_ids": [mid]}).status_code == 400
+    assert api.post("/api/apply", {"ids": ["m1"], "archive_ids": ["m2"]}).status_code == 400
+    api.post("/api/apply", {"ids": ["m1", "m2"], "archive_ids": ["m1"], "simulate": False})
+    assert api.job()["result"]["archived"] == 1
+    assert api.provider.inbox == {"m2", "m3", "m4"}
+    assert [p["id"] for p in api.get("/api/proposals").get_json()["proposals"]] == ["m3", "m4"]
+    api.state.clear_proposals()
+    api.post("/api/scan/restore")
+    assert api.state.proposal_count() == 2
+
+
+def test_scan_restart_and_account_isolation(api):
+    ai = FakeOllama()
+    api.state.classifier_factory = lambda llm: ai
+    classify = ai.classify
+
+    def pause(*args):
+        api.state.jobs.cancel()
+        return classify(*args)
+
+    ai.classify = pause
+    api.provider.inbox.remove("m4")
+    api.post("/api/sort", {"scope": "all", "fresh": True})
+    assert api.job()["state"] == "cancelled"
+    scan = api.get("/api/scan").get_json()["scan"]
+    assert (scan["done"], scan["total"]) == (1, 4)
+    state = AppState(config_path=api.state.config_path, token=TOKEN,
+                     storage=Storage(api.state.storage.path),
+                     provider_factory=lambda: api.provider,
+                     classifier_factory=lambda llm: ai)
+    restarted = Api(state, api.provider)
+    ai.classify = classify
+    api.provider.account = "other@example.com"
+    restarted.post("/api/scan/restore")
+    assert state.proposal_count() == 0
+    api.provider.account = "me@example.com"
+    restarted.post("/api/sort", {"resume": True})
+    assert restarted.job()["result"]["count"] == 4
+    assert ai.calls == [m.subject for m in MESSAGES]
+    assert restarted.get("/api/proposals").get_json()["proposals"][-1]["can_archive"] is False
+    assert restarted.post("/api/scan/discard").status_code == 200
+    assert restarted.get("/api/scan").get_json()["scan"] is None
+    assert state.proposal_count() == 0
+    assert not api.provider.calls
+
+
+def test_inventory_pages_and_filters(api):
+    from dataclasses import replace
+    from mailsortr.web.scan import Scan
+
+    provider = FakeProvider([replace(MESSAGES[0], id=str(n)) for n in range(2501)])
+    provider.inbox.remove("0")
+    scan = Scan(api.state.storage, provider.account)
+    api.state._provider = provider
+    original = provider.get_message
+
+    def stop_after_first(mid):
+        api.state.jobs.cancel()
+        return original(mid)
+
+    provider.get_message = stop_after_first
+    api.post("/api/sort", {"scope": "inbox"})
+    assert api.job()["state"] == "cancelled"
+    assert scan.status()["total"] == 2500
+    api.post("/api/sort", {"scope": "limited", "limit": 35})
+    api.job()
+    assert scan.status()["total"] == 35
+    api.post("/api/sort", {"scope": "all", "unread_only": True})
+    assert api.job()["result"]["count"] == 0
+
+
+def test_category_changes_keep_review(api):
+    sort_all(api)
+    config = api.get("/api/config").get_json()["config"]
+    config["categories"].append(dict(id="HOME", name="Home", description="Household expenses"))
+    assert api.put("/api/config", config).status_code == 200
+    assert api.state.proposal_count() == 4
+    api.post("/api/proposals/m1/correct", {"category_id": "HOME"})
+    config["categories"][-1]["name"] = "House"
+    api.put("/api/config", config)
+    api.post("/api/scan/restore")
+    assert api.state.get_proposal("m1").category_id == "HOME"
+    config["categories"].pop()
+    api.put("/api/config", config)
+    assert api.state.get_proposal("m1").category_id == "UNSURE"
+    api.post("/api/history/purge")
+    assert api.state.proposal_count() == 0
+    assert api.get("/api/scan").get_json()["scan"] is None
+
+
+def test_archive_rechecks_star_after_analysis(api):
+    from dataclasses import replace
+
+    sort_all(api)
+    assert len(api.get("/api/proposals?offset=3").get_json()["proposals"]) == 1
+    api.provider.templates["m2"] = replace(MESSAGES[1], is_starred=True)
+    api.post("/api/apply", {"ids": ["m2"], "archive_ids": ["m2"], "simulate": False})
+    assert api.job()["result"]["archived"] == 0
+    assert "m2" in api.provider.inbox

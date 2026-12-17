@@ -128,6 +128,36 @@ class Sorter:
     # 1. Classification (changes nothing in the mailbox)
     # Classification (ne modifie rien dans la boîte mail)
 
+    def classify_one(self, message_id: str, use_cache: bool) -> Proposal:
+        account = self.provider.account
+        message = self.provider.get_message(message_id)
+        cached = self.storage.get_classification(account, message_id)
+        reusable = (
+            cached is not None
+            and cached["category_id"] in self._categories
+            and (use_cache or cached["corrected"])
+        )
+        if reusable:
+            proposal = Proposal(message, cached["category_id"], from_cache=True)
+        else:
+            body = self.provider.get_body(message_id)
+            # An OllamaError is not caught: if the AI is down, everything stops.
+            # Une OllamaError n'est pas interceptée : si l'IA est en panne, tout s'arrête.
+            category_id = self.classifier.classify(
+                self.config.all_categories,
+                message.sender,
+                message.subject,
+                body,
+                message.provider_hint,
+                message.has_unsubscribe,
+            )
+            self.storage.save_classification(
+                account, message_id, category_id, self.classifier.model,
+                message.sender, message.subject,
+            )
+            proposal = Proposal(message, category_id)
+        return proposal
+
     def classify(
         self,
         limit: int | None = None,
@@ -158,32 +188,7 @@ class Sorter:
                     result.cancelled = True
                     break
                 try:
-                    message = self.provider.get_message(message_id)
-                    cached = self.storage.get_classification(account, message_id)
-                    reusable = (
-                        cached is not None
-                        and cached["category_id"] in self._categories
-                        and (use_cache or cached["corrected"])
-                    )
-                    if reusable:
-                        proposal = Proposal(message, cached["category_id"], from_cache=True)
-                    else:
-                        body = self.provider.get_body(message_id)
-                        # An OllamaError is not caught: if the AI is down, everything stops.
-                        # Une OllamaError n'est pas interceptée : si l'IA est en panne, tout s'arrête.
-                        category_id = self.classifier.classify(
-                            self.config.all_categories,
-                            message.sender,
-                            message.subject,
-                            body,
-                            message.provider_hint,
-                            message.has_unsubscribe,
-                        )
-                        self.storage.save_classification(
-                            account, message_id, category_id, self.classifier.model,
-                            message.sender, message.subject,
-                        )
-                        proposal = Proposal(message, category_id)
+                    proposal = self.classify_one(message_id, use_cache)
                     result.proposals.append(proposal)
                 except AuthError:
                     raise
@@ -203,12 +208,13 @@ class Sorter:
         simulate: bool | None = None,
         progress: ProgressFn | None = None,
         cancel: CancelFn | None = None,
+        archive_ids: set[str] | None = None,
     ) -> RunReport:
         simulate = self.config.simulate if simulate is None else simulate
         report = RunReport(simulate=simulate)
 
         with _exclusive():
-            mode = "sort_archive" if archive else "sort"
+            mode = "sort_archive" if archive or archive_ids else "sort"
             run_id = self.storage.start_run(self.provider.account, mode, simulate)
             report.run_id = run_id
             status = st.FINISHED
@@ -219,7 +225,9 @@ class Sorter:
                         report.cancelled = True
                         status = st.CANCELLED
                         break
-                    self._apply_one(run_id, proposal, archive, simulate, report)
+                    manual = archive_ids is not None
+                    requested = proposal.message.id in archive_ids if manual else archive
+                    self._apply_one(run_id, proposal, requested, simulate, report, manual)
                     if progress:
                         progress(index, total)
             except Exception:
@@ -231,7 +239,8 @@ class Sorter:
         return report
 
     def _apply_one(
-        self, run_id: int, proposal: Proposal, archive: bool, simulate: bool, report: RunReport
+        self, run_id: int, proposal: Proposal, archive: bool, simulate: bool, report: RunReport,
+        manual: bool = False,
     ) -> None:
         message = proposal.message
         category = self._categories.get(proposal.category_id) or self._categories[FALLBACK_ID]
@@ -245,7 +254,17 @@ class Sorter:
             return  # no archiving for a mail that could not be labelled / pas d'archivage si le libellé a échoué
         report.labeled += 1
 
-        if archive and self.should_archive(message, category):
+        if archive and manual:
+            try:
+                current = self.provider.get_message(message.id)
+            except AuthError:
+                raise
+            except ProviderError:
+                report.failed += 1
+                return
+            if current.is_starred or not current.in_inbox or category.id == FALLBACK_ID:
+                return
+        if archive and (manual or self.should_archive(message, category)):
             done = self._do(
                 run_id, message.id, st.ARCHIVE, category.id, None, simulate,
                 lambda: self.provider.archive(message.id), report,

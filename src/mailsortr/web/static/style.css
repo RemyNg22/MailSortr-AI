@@ -168,3 +168,31 @@ tr.unsure td { background: rgba(166, 95, 0, 0.08); }
   .metrics div + div { padding-left: 2%; }
   .row > * { min-width: 0; max-width: 100%; }
 }
+
+dialog {
+  width: min(460px, 94vw);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 26px;
+  border-radius: 8px;
+}
+dialog::backdrop { background: rgb(12 25 24 / 42%); }
+dialog label, details { display: block; margin: 18px 0; }
+dialog input:not([type=checkbox]), textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 8px;
+}
+summary { cursor: pointer; color: var(--accent); margin-bottom: 10px; }
+#category-error, .danger { color: var(--bad); }
+#category-list, #proposal-rows td { overflow-wrap: anywhere; }
+#proposal-rows select { min-width: 135px; max-width: 230px; }
+#review .row button { font-size: .88rem; }
+#saved-scan { margin-bottom: 24px; }

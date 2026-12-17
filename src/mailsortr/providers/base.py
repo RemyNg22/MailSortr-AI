@@ -67,6 +67,16 @@ class MailProvider(ABC):
         Du plus récent au plus ancien. Exclut envoyés, brouillons, spam et corbeille.
         """
 
+    def message_pages(self, unread_only=False, inbox_only=True, size=500):
+        """Fallback for providers without cursors. / Fournisseurs sans pagination native."""
+        offset = 0
+        while True:
+            ids = self.list_message_ids(offset + size, unread_only, inbox_only)
+            yield ids[offset:]
+            if len(ids) < offset + size:
+                break
+            offset += size
+
     @abstractmethod
     def get_message(self, message_id: str) -> MailMessage:
         """Metadata only: cheap to call. / Métadonnées seulement : appel peu coûteux."""

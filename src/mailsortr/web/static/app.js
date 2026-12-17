@@ -100,6 +100,7 @@ function handleError(error) {
 
 function setBusy(value) {
   busy = value;
+  renderPage();
   updateButtons();
 }
 
@@ -118,7 +119,7 @@ function formatDuration(seconds) {
 
 function updateProgress(job) {
   $("progress").hidden = false;
-  if (progressStart.id !== job.id) progressStart = { id: job.id, time: Date.now() };
+  if (progressStart.id !== job.id) progressStart = { id: job.id, time: Date.now(), initial: job.done };
 
   const bar = $("progress-bar");
   if (job.total > 0) {
@@ -135,13 +136,15 @@ function updateProgress(job) {
     if (job.message) text += ` (${job.message})`;
   } else if (job.total > 0) {
     text += ` ${job.done}/${job.total}`;
-    if (job.done > 0 && job.done < job.total) {
-      const perItem = (Date.now() - progressStart.time) / 1000 / job.done;
+    if (job.done > progressStart.initial && job.done < job.total) {
+      const perItem = (Date.now() - progressStart.time) / 1000 / (job.done - progressStart.initial);
       text += ` · ${t("progress.eta", { time: formatDuration(perItem * (job.total - job.done)) })}`;
     }
   }
   $("progress-text").textContent = text;
   $("cancel").disabled = job.cancel_requested;
+  $("cancel").textContent = t(job.kind === "sort" ? "scan.pause" : "progress.cancel");
+  $("progress-hint").textContent = t(job.kind === "sort" ? "scan.hint" : "progress.keepOpen");
 }
 
 // Follows the running job until it ends. / Suit la tâche en cours jusqu'à sa fin.
@@ -149,6 +152,7 @@ async function watchJob() {
   if (watching) return null;
   watching = true;
   setBusy(true);
+  let lastCount = -1;
   try {
     for (;;) {
       let data;
@@ -161,6 +165,10 @@ async function watchJob() {
       if (!data.job) return null;
       updateProgress(data.job);
       if (data.job.state !== "running") return data.job;
+      if (data.job.kind === "sort" && data.job.done !== lastCount) {
+        lastCount = data.job.done;
+        await loadProposals(false, true);
+      }
       await sleep(700);
     }
   } finally {
@@ -188,14 +196,14 @@ async function afterJob(job) {
   if (job.state === "failed") {
     showBanner(errorText({ code: job.error_code, message: job.error }));
   } else if (job.state === "cancelled") {
-    showBanner(t("job.cancelled"), "info");
+    showBanner(t(job.kind === "sort" ? "scan.stopped" : "job.cancelled"), "info");
   }
 
   const result = job.result || {};
   switch (job.kind) {
     case "sort":
       await loadProposals();
-      if (job.state === "done" && result.count === 0) {
+      if (job.state === "done" && result.count === 0 && !result.failed) {
         showBanner(t("sort.none", { skipped: result.skipped }), "info");
       }
       break;
@@ -240,6 +248,7 @@ async function refreshState() {
     return;
   }
   await loadPreferences();
+  await refreshScan();
   if (activeTab === "home") await loadDashboard();
   const s = appState;
   s.ready = s.config.valid && s.ollama.running && s.ollama.model_installed && s.gmail.connected;
@@ -321,7 +330,7 @@ function renderSetup() {
 
 async function createConfig() {
   if (appState.config.exists && !confirm(t("setup.config.overwrite"))) return;
-  const code = $("setup-language").value;
+  let code = $("setup-language").value;
   try {
     const { config } = await api(`/api/defaults?language=${code}`);
     await api("/api/config", { method: "PUT", json: config });
@@ -351,7 +360,6 @@ async function pullFromModels() {
 
 async function useModel(model) {
   if (!model) return;
-  if (appState.proposals > 0 && !confirm(t("models.confirmClear"))) return;
   try {
     const { config } = await api("/api/config");
     if (!config) {
@@ -425,70 +433,187 @@ function categoryLabel(category) {
 
 // Review of the proposals / Revue des propositions
 
-function proposalRow(proposal, categories) {
+let proposals = [];
+let categories = [];
+let page = 0;
+let correcting = false;
+let savedScan = null;
+const pageSize = 50;
+
+function updateSelection() {
+  const selected = proposals.filter(p => p.selected);
+  $("review-count").textContent = t("review.count", {
+    count: proposals.length, selected: selected.length,
+    archived: selected.filter(p => p.archive).length,
+  });
+  $("apply").disabled = busy || correcting || !selected.length;
+  if (busy) $("saved-scan").hidden = true;
+}
+
+function checkCell(label, checked, disabled, change) {
+  const td = cell("");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.disabled = disabled;
+  input.setAttribute("aria-label", label);
+  input.addEventListener("change", () => {
+    change(input.checked);
+    updateSelection();
+  });
+  td.append(input);
+  return td;
+}
+
+function proposalRow(p) {
   const row = document.createElement("tr");
-  if (proposal.category_id === "UNSURE") row.className = "unsure";
-
-  const archivable = cell(proposal.archivable ? t("review.archivable") : "");
+  if (p.category_id === "UNSURE") row.className = "unsure";
   const select = document.createElement("select");
+  select.disabled = busy || correcting;
+  select.setAttribute("aria-label", t("review.category") + " · " + p.subject);
   for (const category of categories) {
-    select.append(new Option(categoryLabel(category), category.id, false, category.id === proposal.category_id));
+    select.append(new Option(categoryLabel(category), category.id, false, category.id === p.category_id));
   }
-  select.addEventListener("change", () => correct(proposal.id, select, archivable, row));
-
-  const selectCell = document.createElement("td");
-  selectCell.append(select);
-  row.append(cell(proposal.sender), cell(proposal.subject), selectCell, archivable);
+  select.addEventListener("change", async () => {
+    correcting = true;
+    const id = select.value;
+    renderPage();
+    try {
+      const data = await api(`/api/proposals/${encodeURIComponent(p.id)}/correct`, {
+        json: { category_id: id },
+      });
+      Object.assign(p, data.proposal, { archive: data.proposal.archivable });
+    } catch (error) {
+      handleError(error);
+    } finally {
+      correcting = false;
+      renderPage();
+    }
+  });
+  const choice = cell("");
+  choice.append(select);
+  row.append(
+    checkCell(t("review.select") + " · " + p.subject, p.selected, false, value => p.selected = value),
+    cell(p.sender), cell(p.subject), choice,
+    checkCell(t("review.archiveCol") + " · " + p.subject, p.archive, !p.can_archive, value => {
+      p.archive = value;
+      if (value) p.selected = true;
+      renderPage();
+    }),
+  );
   return row;
 }
 
-async function correct(id, select, archivable, row) {
-  select.disabled = true;
+function renderPage() {
+  const pages = Math.ceil(proposals.length / pageSize);
+  page = Math.max(0, Math.min(page, pages - 1));
+  $("previous").parentElement.hidden = pages <= 1;
+  $("previous").disabled = page === 0;
+  $("next").disabled = page + 1 >= pages;
+  $("page").textContent = `${page + 1} / ${pages}`;
+  const visible = proposals.slice(page * pageSize, (page + 1) * pageSize);
+  $("proposal-rows").replaceChildren(...visible.map(proposalRow));
+  $("review").hidden = !proposals.length;
+  updateSelection();
+}
+
+async function loadProposals(reset = false, append = false) {
+  if (!appState?.config.valid) return;
   try {
-    const data = await api(`/api/proposals/${encodeURIComponent(id)}/correct`, {
-      json: { category_id: select.value },
+    const path = append ? "/api/proposals?offset=" + proposals.length : "/api/proposals";
+    const data = await api(path);
+    if (append && !data.proposals.length) return;
+    const previous = new Map(reset || append ? [] : proposals.map(p => [p.id, p]));
+    categories = data.categories;
+    const items = data.proposals.map(p => {
+      const old = previous.get(p.id);
+      p.selected = old?.selected ?? true;
+      p.archive = p.can_archive && (old?.category_id === p.category_id &&
+        old.archivable === p.archivable ? old.archive : p.archivable);
+      return p;
     });
-    archivable.textContent = data.proposal.archivable ? t("review.archivable") : "";
-    row.className = data.proposal.category_id === "UNSURE" ? "unsure" : "";
+    if (append) proposals = proposals.concat(items);
+    else proposals = items;
+    renderPage();
   } catch (error) {
     handleError(error);
-    await loadProposals();
-  } finally {
-    select.disabled = false;
   }
 }
 
-async function loadProposals() {
-  if (!appState || !appState.config.valid) return;
-  let data;
+async function refreshScan() {
   try {
-    data = await api("/api/proposals");
+    savedScan = (await api("/api/scan")).scan;
+    $("saved-scan").hidden = !savedScan || busy || appState?.job?.state === "running";
+    if (!savedScan) return;
+    const paused = !savedScan.listed || savedScan.done < savedScan.total;
+    $("resume").hidden = !paused;
+    $("restore").hidden = !savedScan.ready;
+    const key = !savedScan.listed ? "scan.inventory" : paused ? "scan.paused" : "scan.finished";
+    $("scan-info").textContent = t(key, savedScan);
   } catch (error) {
     handleError(error);
-    return;
   }
-  $("proposal-rows").replaceChildren(...data.proposals.map((p) => proposalRow(p, data.categories)));
-  $("review").hidden = data.proposals.length === 0;
-  $("review-count").textContent = t("review.count", { count: data.proposals.length });
 }
 
-async function onSort() {
-  const raw = parseInt($("limit").value, 10);
-  const limit = Number.isInteger(raw) && raw >= 1 && raw <= 1000 ? raw : null;
+async function onSort(resume = false) {
+  const scope = $("scope").value;
+  if (!resume && scope === "limited" && !$("limit").reportValidity()) return;
+  if (!resume && (savedScan || proposals.length) && !confirm(t("scan.replace"))) return;
   $("result").hidden = true;
-  const job = await startJob("/api/sort", {
-    limit,
-    unread_only: $("unread-only").checked,
-    fresh: $("fresh").checked,
+  $("saved-scan").hidden = true;
+  if (!resume) {
+    proposals = [];
+    page = 0;
+    renderPage();
+  }
+  const job = await startJob("/api/sort", resume ? { resume } : {
+    scope, limit: scope === "limited" ? Number($("limit").value) : null,
+    unread_only: $("unread-only").checked, fresh: $("fresh").checked,
   });
   await afterJob(job);
+  if (!job) { await refreshScan(); await loadProposals(); }
 }
 
 async function onApply() {
-  const simulate = $("simulate").checked;
-  const count = $("proposal-rows").children.length;
-  if (!simulate && !confirm(t("apply.confirm", { count }))) return;
-  await afterJob(await startJob("/api/apply", { archive: $("archive").checked, simulate }));
+  const selected = proposals.filter(p => p.selected);
+  const ids = selected.map(p => p.id);
+  const archive_ids = selected.filter(p => p.archive).map(p => p.id);
+  if (!ids.length || !confirm(t("apply.confirm", { count: ids.length, archived: archive_ids.length }))) return;
+  await afterJob(await startJob("/api/apply", { ids, archive_ids, simulate: false }));
+}
+
+function wireReview() {
+  $("scope").onchange = () => $("limit-label").hidden = $("scope").value !== "limited";
+  $("sort").onclick = () => onSort();
+  $("resume").onclick = () => { selectTab("sort"); onSort(true); };
+  $("restore").onclick = async () => {
+    try {
+      await api("/api/scan/restore", { json: {} });
+      await refreshScan();
+      selectTab("sort");
+      await loadProposals();
+      $("review").scrollIntoView();
+    } catch (error) { handleError(error); }
+  };
+  $("discard").onclick = async () => {
+    if (!confirm(t("scan.confirmDiscard"))) return;
+    try {
+      await api("/api/scan/discard", { json: {} });
+      await loadProposals(true);
+      await refreshScan();
+    } catch (error) { handleError(error); }
+  };
+  $("previous").onclick = () => { page--; renderPage(); };
+  $("next").onclick = () => { page++; renderPage(); };
+  for (const id of ["select-all", "select-none", "archive-selected", "archive-none"]) {
+    $(id).onclick = () => {
+      for (const p of proposals) {
+        if (id.startsWith("select")) p.selected = id === "select-all";
+        else if (p.selected && p.can_archive) p.archive = id === "archive-selected";
+      }
+      renderPage();
+    };
+  }
 }
 
 async function onMarkRead() {
@@ -574,6 +699,8 @@ async function purgeHistory() {
   }
   $("details").hidden = true;
   await loadHistory();
+  await loadProposals(true);
+  await refreshScan();
 }
 
 // Start-up / Démarrage
@@ -655,8 +782,72 @@ async function loadDashboard() {
   }
 }
 
+let editingId = null;
+
+function editCategory(category = null) {
+  editingId = category?.id || null;
+  $("editor-title").textContent = t(category ? "cat.edit" : "cat.add");
+  $("category-name").value = category?.name || "";
+  $("category-description").value = category?.description || "";
+  $("category-archive").checked = category?.archive || false;
+  $("category-error").textContent = "";
+  $("category-editor").showModal();
+}
+
+async function changeCategory(removeId = null) {
+  if (removeId && !confirm(t("cat.confirm"))) return;
+  try {
+    const { config } = await api("/api/config");
+    if (!config) throw new Error(t("setup.config.missing"));
+    const list = config.categories;
+    if (removeId) {
+      if (list.length <= 2) throw new Error(t("cat.help"));
+      config.categories = list.filter(c => c.id !== removeId);
+    } else {
+      const name = $("category-name").value.trim();
+      const description = $("category-description").value.trim();
+      if (!name || name.includes("/") || description.length < 5 ||
+          ["unsure", t("category.unsure").toLowerCase()].includes(name.toLowerCase()) ||
+          list.some(c => c.id !== editingId && c.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error(t("cat.invalid"));
+      }
+      const category = { name, description, archive: $("category-archive").checked };
+      if (editingId) {
+        const current = list.find(c => c.id === editingId);
+        if (!current) throw new Error(t("cat.invalid"));
+        Object.assign(current, category);
+      } else {
+        if (list.length >= 15) throw new Error(t("cat.help"));
+        const id = "CAT_" + crypto.randomUUID().slice(0, 8).toUpperCase();
+        list.push({ id, ...category });
+      }
+    }
+    await api("/api/config", { method: "PUT", json: config });
+    $("category-editor").close();
+    await loadPreferences();
+    await loadProposals();
+  } catch (error) {
+    const text = error.code ? errorText(error) : error.message;
+    if (removeId) showBanner(text);
+    else $("category-error").textContent = text;
+  }
+}
+
+function wireCategories() {
+  $("add-category").onclick = $("review-add").onclick = () => editCategory();
+  $("close-category").onclick = () => $("category-editor").close();
+  $("category-form").onsubmit = async event => {
+    event.preventDefault();
+    const submit = event.submitter;
+    if (submit) submit.disabled = true;
+    try { await changeCategory(); }
+    finally { if (submit) submit.disabled = false; }
+  };
+}
+
 async function loadPreferences() {
   if (!appState?.config.valid) {
+    $("add-category").hidden = true;
     $("category-count").textContent = "—";
     $("category-list").replaceChildren();
     $("preferences").replaceChildren();
@@ -665,6 +856,7 @@ async function loadPreferences() {
   try {
     const { config } = await api("/api/config");
     $("category-count").textContent = config.categories.length;
+    $("add-category").hidden = $("review-add").hidden = config.categories.length >= 15;
     $("category-list").replaceChildren(...config.categories.map(category => {
       const item = document.createElement("div");
       item.className = "step";
@@ -672,8 +864,14 @@ async function loadPreferences() {
       title.textContent = category.name;
       const description = document.createElement("p");
       description.textContent = category.description;
-      item.append(title, description);
-      if (category.archive) item.append(t("review.archiveCol"));
+      const controls = document.createElement("div");
+      controls.className = "row";
+      controls.append(title, button(t("cat.edit"), () => editCategory(category), "small needs-idle"));
+      if (config.categories.length > 2) {
+        controls.append(button(t("cat.delete"), () => changeCategory(category.id), "small danger needs-idle"));
+      }
+      item.append(controls, description);
+      if (category.archive) item.append(t("cat.archive"));
       return item;
     }));
     $("preferences").replaceChildren(...[
@@ -719,6 +917,7 @@ function wire() {
     await loadLanguage(event.target.value);
     localStorage.setItem("language", lang);
     await loadPreferences();
+    await refreshScan();
     if (activeTab === "home") await loadDashboard();
     $("setup-language").value = lang;
     renderStatus();
@@ -730,7 +929,8 @@ function wire() {
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => selectTab(tab.dataset.tab));
   });
-  $("sort").addEventListener("click", onSort);
+  wireReview();
+  wireCategories();
   $("apply").addEventListener("click", onApply);
   $("markread").addEventListener("click", onMarkRead);
   $("undo-last").addEventListener("click", () => undoRun(lastRunId));
@@ -768,7 +968,6 @@ async function init() {
     if (config) {
       if (config.language === "fr" || config.language === "en") code = config.language;
       $("limit").value = config.max_mails;
-      $("simulate").checked = config.simulate;
       $("mr-simulate").checked = config.simulate;
     }
   } catch (error) {
