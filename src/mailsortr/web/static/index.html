@@ -9,7 +9,33 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>MailSortr AI</h1>
+    <h1><svg viewBox="0 0 36 26" aria-hidden="true"><rect width="36" height="26" rx="3" fill="currentColor"/><path d="M0 2L18 17 36 2" fill="none" stroke="var(--side)" stroke-width="3"/></svg>MailSortr</h1>
+    <nav class="tabs">
+    <button class="tab active" data-tab="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20V10h4v10zM10 20V4h4v16zM17 20v-7h4v7z"/></svg>
+      <span data-i18n="tab.home"></span>
+    </button>
+    <button class="tab" data-tab="sort">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h20v14H2zM2 5l10 8L22 5"/></svg>
+      <span data-i18n="tab.sort"></span>
+    </button>
+    <button class="tab" data-tab="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l4 2"/></svg>
+      <span data-i18n="tab.history"></span>
+    </button>
+    <button class="tab" data-tab="categories">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h9l10 10-9 9L3 12zM8 7v1"/></svg>
+      <span data-i18n="tab.categories"></span>
+    </button>
+    <button class="tab" data-tab="models">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+      <span data-i18n="tab.models"></span>
+    </button>
+    <button class="tab" data-tab="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z"/></svg>
+      <span data-i18n="tab.settings"></span>
+    </button>
+  </nav>
     <div class="status">
       <span id="status-ollama" class="badge"></span>
       <span id="status-gmail" class="badge"></span>
@@ -23,6 +49,7 @@
       </select>
     </label>
   </header>
+  <main>
 
   <div id="banner" class="banner" role="alert" hidden></div>
   <div id="token-warning" class="banner warn" hidden></div>
@@ -77,14 +104,57 @@
     </div>
   </section>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="sort" data-i18n="tab.sort"></button>
-    <button class="tab" data-tab="history" data-i18n="tab.history"></button>
-    <button class="tab" data-tab="models" data-i18n="tab.models"></button>
-  </nav>
-
-  <main>
-    <section id="tab-sort">
+    <section id="tab-home">
+      <div class="heading">
+        <h2 data-i18n="tab.home"></h2>
+        <button id="go-sort" class="primary" data-i18n="tab.sort"></button>
+      </div>
+      <div class="metrics">
+        <div><strong id="sorted">—</strong><span data-i18n="home.sorted"></span></div>
+        <div><strong id="archived">—</strong><span data-i18n="home.archived"></span></div>
+        <div><strong id="category-count">—</strong><span data-i18n="tab.categories"></span></div>
+      </div>
+      <div class="heading">
+        <h3 id="activity" data-i18n="home.activity"></h3>
+        <select id="period" aria-labelledby="activity">
+          <option value="7" data-i18n="home.week"></option>
+          <option value="30" data-i18n="home.month"></option>
+        </select>
+      </div>
+      <div id="chart"></div>
+      <div class="heading">
+        <h3 data-i18n="home.recent"></h3>
+        <button class="link" id="go-history" data-i18n="home.more"></button>
+      </div>
+      <p class="hint" id="no-recent" data-i18n="home.empty"></p>
+      <div class="table-wrap" id="recent" hidden>
+        <table>
+          <thead><tr>
+            <th data-i18n="history.col.date"></th>
+            <th data-i18n="history.col.mode"></th>
+            <th data-i18n="sort.limit"></th>
+            <th data-i18n="history.col.status"></th>
+          </tr></thead>
+          <tbody id="recent-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="tab-categories" hidden>
+      <h2 data-i18n="tab.categories"></h2>
+      <div id="category-list"></div>
+    </section>
+    <section id="tab-settings" hidden>
+      <h2 data-i18n="tab.settings"></h2>
+      <label class="row"><span data-i18n="settings.theme"></span>
+        <select id="theme">
+          <option value="auto" data-i18n="settings.auto"></option>
+          <option value="light" data-i18n="settings.light"></option>
+          <option value="dark" data-i18n="settings.dark"></option>
+        </select>
+      </label>
+      <div id="preferences"></div>
+    </section>
+    <section id="tab-sort" hidden>
       <div class="card">
         <h2 data-i18n="sort.title"></h2>
         <p class="hint warn" data-i18n="sort.keepOpen"></p>

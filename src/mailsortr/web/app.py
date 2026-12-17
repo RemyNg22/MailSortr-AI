@@ -497,6 +497,10 @@ def create_app(state: AppState | None = None) -> Flask:
 
     # History / Historique
 
+    @app.get("/api/dashboard")
+    def dashboard():
+        return jsonify(state.storage.dashboard())
+
     @app.get("/api/history")
     def get_history():
         runs = [{**run, "simulate": bool(run["simulate"])} for run in state.storage.list_runs(50)]

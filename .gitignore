@@ -47,3 +47,6 @@ arborescence.md
 # Secret tests
 secret_tests/
 *secret*.json
+
+# Local agent instructions
+/AGENTS.md

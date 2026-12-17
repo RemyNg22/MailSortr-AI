@@ -15,7 +15,7 @@ let lang = "en";
 let appState = null;
 let busy = false;
 let watching = false;
-let activeTab = "sort";
+let activeTab = "home";
 let lastRunId = null;
 let progressStart = { id: null, time: 0 };
 
@@ -239,6 +239,8 @@ async function refreshState() {
     handleError(error);
     return;
   }
+  await loadPreferences();
+  if (activeTab === "home") await loadDashboard();
   const s = appState;
   s.ready = s.config.valid && s.ollama.running && s.ollama.model_installed && s.gmail.connected;
   renderStatus();
@@ -327,6 +329,8 @@ async function createConfig() {
     handleError(error);
     return;
   }
+  const savedLanguage = localStorage.getItem("language");
+  if (["en", "fr"].includes(savedLanguage)) code = savedLanguage;
   $("lang").value = code;
   await loadLanguage(code);
   await refreshState();
@@ -574,20 +578,148 @@ async function purgeHistory() {
 
 // Start-up / Démarrage
 
+let summary = null;
+
+function drawActivity() {
+  const chart = $("chart");
+  if (!summary) return;
+  const count = Number($("period").value);
+  const days = Array.from({ length: count }, (_, i) => {
+    const date = new Date();
+    date.setDate(date.getDate() - count + i + 1);
+    const key = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(n => String(n).padStart(2, "0")).join("-");
+    return { date, value: summary.daily[key] || 0 };
+  });
+  const peak = Math.max(...days.map(day => day.value));
+  if (!peak) {
+    chart.textContent = t("home.noData");
+    return;
+  }
+  const width = Math.max(280, chart.clientWidth);
+  const height = 220;
+  const step = Math.ceil(peak / 5);
+  const ticks = Math.ceil(peak / step);
+  const left = 20 + String(step * ticks).length * 9;
+  const x = i => left + i * (width - left - 22) / (count - 1);
+  const y = n => height - 38 - n * 164 / (ticks * step);
+  function svg(tag, attrs, text) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  const plot = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img" });
+  const labels = days.map(d => d.date.toLocaleDateString(lang) + " · " + d.value);
+  plot.setAttribute("aria-label", t("home.sorted") + " — " + labels.join(", "));
+  for (let i = 0; i <= ticks; i++) {
+    const row = y(i * step);
+    plot.append(svg("line", { x1: left, x2: width - 18, y1: row, y2: row }),
+      svg("text", { x: left - 10, y: row + 4, "text-anchor": "end" }, i * step));
+  }
+  plot.append(svg("polyline", { points: days.map((d, i) => [x(i), y(d.value)].join(",")).join(" ") }));
+  days.forEach(({ date, value }, i) => {
+    const dot = svg("circle", { cx: x(i), cy: y(value), r: count === 7 ? 5 : 3 });
+    dot.append(svg("title", {}, labels[i]));
+    plot.append(dot);
+    const stride = count === 7 ? 1 : width < 500 ? 8 : 5;
+    if ((count - 1 - i) % stride === 0) {
+      const format = count === 7 ? { weekday: width < 400 ? "narrow" : "short" }
+        : { day: "numeric", month: "numeric" };
+      plot.append(svg("text", { x: x(i), y: height - 8, "text-anchor": "middle" },
+        date.toLocaleDateString(lang, format)));
+    }
+  });
+  chart.replaceChildren(plot);
+}
+
+async function loadDashboard() {
+  try {
+    summary = await api("/api/dashboard");
+    $("sorted").textContent = summary.sorted.toLocaleString(lang);
+    $("archived").textContent = summary.archived.toLocaleString(lang);
+    drawActivity();
+    $("no-recent").hidden = !!summary.recent.length;
+    $("recent").hidden = !summary.recent.length;
+    $("recent-rows").replaceChildren(...summary.recent.map(run => {
+      const row = document.createElement("tr");
+      const status = cell(t(`runstatus.${run.status}`));
+      if (run.status === "FINISHED") status.className = "finished";
+      row.append(cell(new Date(run.started_at).toLocaleString(lang, {
+        dateStyle: "medium", timeStyle: "short",
+      })), cell(t(`mode.${run.mode}`)), cell(run.emails.toLocaleString(lang)), status);
+      return row;
+    }));
+  } catch (error) {
+    handleError(error);
+  }
+}
+
+async function loadPreferences() {
+  if (!appState?.config.valid) {
+    $("category-count").textContent = "—";
+    $("category-list").replaceChildren();
+    $("preferences").replaceChildren();
+    return;
+  }
+  try {
+    const { config } = await api("/api/config");
+    $("category-count").textContent = config.categories.length;
+    $("category-list").replaceChildren(...config.categories.map(category => {
+      const item = document.createElement("div");
+      item.className = "step";
+      const title = document.createElement("strong");
+      title.textContent = category.name;
+      const description = document.createElement("p");
+      description.textContent = category.description;
+      item.append(title, description);
+      if (category.archive) item.append(t("review.archiveCol"));
+      return item;
+    }));
+    $("preferences").replaceChildren(...[
+      [t("settings.limit"), config.max_mails], [t("settings.prefix"), config.label_prefix],
+      [t("tab.models"), config.llm.model],
+    ].map(([label, value]) => {
+      const line = document.createElement("p");
+      line.className = "step";
+      line.textContent = label + " · " + value;
+      return line;
+    }));
+  } catch (error) {
+    handleError(error);
+  }
+}
+
 function selectTab(name) {
   activeTab = name;
-  document.querySelectorAll(".tab").forEach((tab) => {
-    tab.classList.toggle("active", tab.dataset.tab === name);
+  document.querySelectorAll(".tab").forEach(tab => {
+    const selected = tab.dataset.tab === name;
+    tab.classList.toggle("active", selected);
+    if (selected) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+    $("tab-" + tab.dataset.tab).hidden = !selected;
   });
-  $("tab-sort").hidden = name !== "sort";
-  $("tab-history").hidden = name !== "history";
-  $("tab-models").hidden = name !== "models";
   if (name === "history") loadHistory();
+  if (name === "home") loadDashboard();
+  window.scrollTo(0, 0);
 }
 
 function wire() {
+  $("go-sort").addEventListener("click", () => selectTab("sort"));
+  $("go-history").addEventListener("click", () => selectTab("history"));
+  $("period").addEventListener("change", drawActivity);
+  new ResizeObserver(drawActivity).observe($("chart"));
+  $("theme").value = localStorage.getItem("theme") || "auto";
+  document.documentElement.dataset.theme = $("theme").value;
+  $("theme").addEventListener("change", () => {
+    document.documentElement.dataset.theme = $("theme").value;
+    localStorage.setItem("theme", $("theme").value);
+  });
   $("lang").addEventListener("change", async (event) => {
     await loadLanguage(event.target.value);
+    localStorage.setItem("language", lang);
+    await loadPreferences();
+    if (activeTab === "home") await loadDashboard();
     $("setup-language").value = lang;
     renderStatus();
     renderSetup();
@@ -643,6 +775,8 @@ async function init() {
     // An invalid configuration is explained by the setup panel.
     // Une configuration invalide est expliquée par le panneau de configuration.
   }
+  const savedLanguage = localStorage.getItem("language");
+  if (["en", "fr"].includes(savedLanguage)) code = savedLanguage;
   $("lang").value = code;
   $("setup-language").value = code;
   await loadLanguage(code);

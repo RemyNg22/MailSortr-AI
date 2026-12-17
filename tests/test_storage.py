@@ -21,6 +21,24 @@ def db(tmp_path):
     return Storage(tmp_path / "test.sqlite")
 
 
+def test_dashboard_counts_completed_emails_only(db):
+    assert db.dashboard() == {"sorted": 0, "archived": 0, "daily": {}, "recent": []}
+    run = db.start_run(ACCOUNT, "sort_archive", False)
+    for action in (LABEL, ARCHIVE):
+        db.complete_action(db.record_action(run, ACCOUNT, "m1", action))
+    undone = db.record_action(run, ACCOUNT, "m2", LABEL)
+    db.complete_action(undone)
+    db.mark_undone(undone)
+    db.record_action(run, ACCOUNT, "m3", LABEL)
+    db.finish_run(run)
+    simulated = db.start_run(ACCOUNT, "sort", True)
+    db.record_action(simulated, ACCOUNT, "m4", LABEL)
+    summary = db.dashboard()
+    assert summary["sorted"] == summary["archived"] == 1
+    assert sum(summary["daily"].values()) == 1
+    assert [row["emails"] for row in summary["recent"]] == [1]
+
+
 def test_classification_is_updated(db):
     db.save_classification(ACCOUNT, "m1", "BANK", "qwen3:4b", "a@b.c", "Statement")
     db.save_classification(ACCOUNT, "m1", "PROMO", "qwen3:4b", "a@b.c", "Statement")
