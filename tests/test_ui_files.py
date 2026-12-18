@@ -60,3 +60,15 @@ def test_untrusted_text_is_never_inserted_as_html():
     script = read("app.js")
     for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
         assert forbidden not in script, forbidden
+
+def test_setup_controls_and_translations():
+    html = read("index.html")
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    assert len(ids) == len(set(ids))
+    controls = set(re.findall(r'\$\("((?:setup-|wizard-)[^"]+)"\)', read("app.js")))
+    assert controls <= set(ids)
+    en, fr = load("en"), load("fr")
+    for key in ("setup.config.title", "setup.ollama.title", "setup.gmail.title", "tab.categories"):
+        assert en[key] and fr[key]
+    for key in en:
+        assert sorted(re.findall(r"{\w+}", en[key])) == sorted(re.findall(r"{\w+}", fr[key])), key

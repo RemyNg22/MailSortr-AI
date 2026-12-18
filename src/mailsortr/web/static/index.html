@@ -86,22 +86,28 @@
     <button id="cancel" class="secondary" data-i18n="progress.cancel"></button>
   </section>
 
-  <section id="setup" class="card" hidden>
-    <h2 data-i18n="setup.title"></h2>
-    <p data-i18n="setup.intro"></p>
+  <div id="setup-reminder" class="row between" hidden>
+    <span id="setup-missing"></span>
+    <button id="setup-reopen" data-i18n="setup.open"></button>
+  </div>
+  <section id="setup" aria-labelledby="setup-title" hidden>
+    <div class="row between">
+      <div id="wizard-language"></div>
+      <span class="hint" id="step-label" aria-live="polite"></span>
+      <button id="setup-later" class="link needs-idle" data-i18n="setup.later"></button>
+    </div>
+    <progress id="steps" max="4" value="1" aria-labelledby="step-label"></progress>
+    <h2 id="setup-title" tabindex="-1"></h2>
 
     <div id="setup-config" class="step" hidden>
-      <h3 data-i18n="setup.config.title"></h3>
+      <p data-i18n="setup.intro"></p>
+      <p class="hint" data-i18n="setup.privacy"></p>
       <p id="setup-config-text"></p>
-      <select id="setup-language">
-        <option value="en">English</option>
-        <option value="fr">Français</option>
-      </select>
       <button id="setup-create" class="primary needs-idle" data-i18n="setup.config.create"></button>
     </div>
 
     <div id="setup-ollama" class="step" hidden>
-      <h3 data-i18n="setup.ollama.title"></h3>
+      <p data-i18n="setup.ollama.help"></p>
       <p id="setup-ollama-text"></p>
       <p id="setup-ollama-install" hidden>
         <a href="https://ollama.com/download" target="_blank" rel="noopener" data-i18n="setup.ollama.download"></a>
@@ -110,6 +116,7 @@
         <button id="setup-pull" class="primary needs-idle" data-i18n="setup.model.pull"></button>
         <span id="setup-installed-row" hidden>
           <span data-i18n="setup.or"></span>
+          <label class="visually-hidden" for="setup-installed" data-i18n="tab.models"></label>
           <select id="setup-installed"></select>
           <button id="setup-use" class="needs-idle" data-i18n="setup.model.use"></button>
         </span>
@@ -118,14 +125,35 @@
     </div>
 
     <div id="setup-gmail" class="step" hidden>
-      <h3 data-i18n="setup.gmail.title"></h3>
-      <p data-i18n="setup.gmail.help"></p>
-      <p><a href="https://console.cloud.google.com/" target="_blank" rel="noopener" data-i18n="setup.gmail.console"></a></p>
+      <p id="gmail-instructions"></p>
       <div id="setup-secret" hidden>
+        <ol>
+          <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer" data-i18n="setup.project"></a>
+            <span data-i18n="setup.projectHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener noreferrer" data-i18n="setup.api"></a>
+            <span data-i18n="setup.apiHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener noreferrer" data-i18n="setup.brand"></a>
+            <span data-i18n="setup.brandHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" data-i18n="setup.audience"></a>
+            <span data-i18n="setup.audienceHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer" data-i18n="setup.access"></a>
+            <span data-i18n="setup.accessHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer" data-i18n="setup.client"></a>
+            <span data-i18n="setup.clientHelp"></span></li>
+        </ol>
+        <label for="secret-file" data-i18n="setup.file"></label>
         <input type="file" id="secret-file" accept=".json,application/json">
         <button id="secret-import" class="primary needs-idle" data-i18n="setup.gmail.import"></button>
       </div>
       <button id="setup-connect" class="primary needs-idle" data-i18n="setup.gmail.connect" hidden></button>
+    </div>
+    <div id="setup-categories" hidden>
+      <p data-i18n="setup.customize"></p>
+      <div id="wizard-categories"></div>
+    </div>
+    <div class="row between step">
+      <button id="setup-back" class="needs-idle" data-i18n="setup.back"></button>
+      <button id="setup-next" class="primary needs-idle"></button>
     </div>
   </section>
 
@@ -167,10 +195,12 @@
     <section id="tab-categories" hidden>
       <div class="heading">
         <h2 data-i18n="tab.categories"></h2>
-        <button id="add-category" class="primary needs-idle" data-i18n="cat.add"></button>
       </div>
-      <p class="hint" data-i18n="cat.help"></p>
-      <div id="category-list"></div>
+      <div id="category-controls">
+        <button id="add-category" class="primary needs-idle" data-i18n="cat.add"></button>
+        <p class="hint" data-i18n="cat.help"></p>
+        <div id="category-list"></div>
+      </div>
     </section>
     <section id="tab-settings" hidden>
       <h2 data-i18n="tab.settings"></h2>
@@ -181,6 +211,7 @@
           <option value="dark" data-i18n="settings.dark"></option>
         </select>
       </label>
+      <button id="setup-open" data-i18n="setup.open"></button>
       <div id="preferences"></div>
     </section>
     <section id="tab-sort" hidden>

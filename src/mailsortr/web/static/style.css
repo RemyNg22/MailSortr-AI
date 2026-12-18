@@ -196,3 +196,22 @@ summary { cursor: pointer; color: var(--accent); margin-bottom: 10px; }
 #proposal-rows select { min-width: 135px; max-width: 230px; }
 #review .row button { font-size: .88rem; }
 #saved-scan { margin-bottom: 24px; }
+
+body.guided { margin: 0; }
+.guided .topbar, .guided [id^="tab-"], .guided #saved-scan { display: none; }
+.guided main { max-width: 820px; padding-top: clamp(24px, 7vh, 80px); }
+#setup h2 { margin: 24px 0 16px; }
+#setup .step { border-top: 0; padding: 0; }
+#setup > .step:last-child { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 30px; }
+#steps { height: 6px; display: block; }
+#setup li { padding: 5px 0 5px 4px; }
+#setup li::marker { color: var(--accent); font-weight: 600; }
+#setup li a { font-weight: 600; text-underline-offset: 3px; }
+#setup label[for="secret-file"] { display: block; margin: 18px 0 8px; }
+#setup input, #setup select, #setup-model button { margin: 6px 6px 6px 0; }
+#category-controls { margin-top: 16px; }
+#setup-reminder { border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 20px; }
+
+#wizard-language .lang { display: block; margin: 0; padding: 0; border: 0; }
+#setup { overflow-wrap: anywhere; }
+#setup #category-controls .step { border-top: 1px solid var(--line); padding-top: 10px; }

@@ -293,56 +293,113 @@ function renderStatus() {
   if (s.gmail.token_warning) warning.textContent = t("status.gmail.warning", { days: s.gmail.token_age_days });
 }
 
+let setupStep = 0;
+let setupInitialized = false;
+
+function missingStep(s) {
+  if (!s.config.valid) return 1;
+  if (!s.ollama.running || !s.ollama.model_installed) return 2;
+  if (!s.gmail.connected) return 3;
+  return 0;
+}
+
+function goToStep(step) {
+  setupStep = step;
+  renderSetup();
+  if (step) $("setup-title").focus();
+  window.scrollTo(0, 0);
+}
+
 function renderSetup() {
   const s = appState;
   if (!s) return;
-  const configNeeded = !s.config.valid;
-  const ollamaNeeded = !s.ollama.running || !s.ollama.model_installed;
-  const gmailNeeded = !s.gmail.connected;
+  const missing = missingStep(s);
+  if (!setupInitialized) {
+    setupInitialized = true;
+    if (!s.job && (!s.config.valid || !s.gmail.connected)) setupStep = missing;
+  }
+  if (setupStep && !s.config.valid) setupStep = 1;
+  const step = setupStep;
+  document.body.classList.toggle("guided", !!step);
+  $("setup").hidden = !step;
+  $("setup-reminder").hidden = !!step || !missing;
+  const titles = ["", "setup.config.title", "setup.ollama.title", "setup.gmail.title", "tab.categories"];
+  $("setup-missing").textContent = missing ? t("setup.pending", { step: t(titles[missing]) }) : "";
+  const categoryHost = step === 4 ? $("wizard-categories") : $("tab-categories");
+  if ($("category-controls").parentElement !== categoryHost) categoryHost.append($("category-controls"));
+  if (!step) {
+    document.querySelector(".topbar").append(document.querySelector(".lang"));
+    return;
+  }
+  $("wizard-language").append(document.querySelector(".lang"));
+  $("step-label").textContent = t("setup.step", { n: step });
+  $("steps").value = step;
+  $("setup-title").textContent = t(titles[step]);
+  $("setup-config").hidden = step !== 1;
+  $("setup-ollama").hidden = step !== 2;
+  $("setup-gmail").hidden = step !== 3;
+  $("setup-categories").hidden = step !== 4;
+  $("setup-back").hidden = step === 1;
+  $("setup-later").hidden = step === 4;
+  const aiReady = s.ollama.running && s.ollama.model_installed;
+  $("setup-next").hidden = (step === 1 && !s.config.valid) || (step === 2 && !aiReady);
+  $("setup-next").textContent = step === 4 ? t("setup.finish")
+    : step === 3 && !s.gmail.connected ? t("setup.skip") : t("setup.next");
 
-  $("setup").hidden = !(configNeeded || ollamaNeeded || gmailNeeded);
-  $("setup-config").hidden = !configNeeded;
-  $("setup-ollama").hidden = !ollamaNeeded;
-  $("setup-gmail").hidden = !gmailNeeded;
+  if (step === 1) {
+    $("setup-config-text").textContent = s.config.valid ? t("setup.exists")
+      : s.config.exists ? t("setup.config.invalid", { error: s.config.error }) : t("setup.config.missing");
+    $("setup-create").hidden = s.config.valid;
+  }
+  if (step === 2) {
+    const model = s.ollama.model;
+    $("setup-ollama-text").textContent = aiReady ? t("setup.ready", { model })
+      : s.ollama.running ? t("setup.ollama.nomodel", { model }) : t("setup.ollama.down");
+    $("setup-ollama-install").hidden = s.ollama.running;
+    $("setup-model").hidden = !s.ollama.running || aiReady;
+    $("setup-recheck").hidden = aiReady;
+    $("setup-installed").replaceChildren(...s.ollama.installed_models.map(name => new Option(name, name)));
+    $("setup-installed-row").hidden = !s.ollama.installed_models.length;
+  }
+  if (step === 3) {
+    $("gmail-instructions").textContent = s.gmail.connected ? t("status.gmail.ok")
+      : s.gmail.secret_imported ? t("setup.authorize") : t("setup.gmail.help");
+    $("setup-secret").hidden = s.gmail.connected || s.gmail.secret_imported;
+    $("setup-connect").hidden = s.gmail.connected || !s.gmail.secret_imported;
+  }
+}
 
-  if (configNeeded) {
-    $("setup-config-text").textContent = s.config.exists
-      ? t("setup.config.invalid", { error: s.config.error || "" })
-      : t("setup.config.missing");
-  }
-  if (ollamaNeeded) {
-    const running = s.ollama.running;
-    $("setup-ollama-text").textContent = running
-      ? t("setup.ollama.nomodel", { model: s.ollama.model })
-      : t("setup.ollama.down");
-    $("setup-ollama-install").hidden = running;
-    $("setup-model").hidden = !(running && s.config.valid);
-    $("setup-installed").replaceChildren(...s.ollama.installed_models.map((name) => new Option(name, name)));
-    $("setup-installed-row").hidden = s.ollama.installed_models.length === 0;
-  }
-  if (gmailNeeded) {
-    $("setup-secret").hidden = s.gmail.secret_imported;
-    $("setup-connect").hidden = !s.gmail.secret_imported;
-  }
+function wireSetup() {
+  $("setup-open").onclick = $("setup-reopen").onclick = () => goToStep(missingStep(appState) || 1);
+  $("setup-back").onclick = () => goToStep(setupStep - 1);
+  $("setup-later").onclick = () => goToStep(0);
+  $("setup-next").onclick = () => {
+    if (setupStep === 4) {
+      goToStep(0);
+      selectTab("home");
+    } else {
+      goToStep(setupStep + 1);
+    }
+  };
 }
 
 // Setup actions / Actions de configuration
 
 async function createConfig() {
   if (appState.config.exists && !confirm(t("setup.config.overwrite"))) return;
-  let code = $("setup-language").value;
+  const code = lang;
+  let configDefaults;
   try {
     const { config } = await api(`/api/defaults?language=${code}`);
-    await api("/api/config", { method: "PUT", json: config });
+    configDefaults = (await api("/api/config", { method: "PUT", json: config })).config;
   } catch (error) {
     handleError(error);
     return;
   }
-  const savedLanguage = localStorage.getItem("language");
-  if (["en", "fr"].includes(savedLanguage)) code = savedLanguage;
-  $("lang").value = code;
-  await loadLanguage(code);
+  $("limit").value = configDefaults.max_mails;
+  $("mr-simulate").checked = configDefaults.simulate;
   await refreshState();
+  if (appState.config.valid) goToStep(2);
 }
 
 async function pullModel(name) {
@@ -400,6 +457,7 @@ async function importSecret() {
   form.append("file", file);
   try {
     await api("/api/gmail/secret", { method: "POST", form });
+    $("secret-file").value = "";
   } catch (error) {
     handleError(error);
     return;
@@ -919,7 +977,6 @@ function wire() {
     await loadPreferences();
     await refreshScan();
     if (activeTab === "home") await loadDashboard();
-    $("setup-language").value = lang;
     renderStatus();
     renderSetup();
     renderModels();
@@ -931,13 +988,18 @@ function wire() {
   });
   wireReview();
   wireCategories();
+  wireSetup();
   $("apply").addEventListener("click", onApply);
   $("markread").addEventListener("click", onMarkRead);
   $("undo-last").addEventListener("click", () => undoRun(lastRunId));
   $("purge").addEventListener("click", purgeHistory);
   $("cancel").addEventListener("click", () => api("/api/job/cancel", { json: {} }).catch(handleError));
   $("reconnect").addEventListener("click", connectGmail);
-  $("setup-create").addEventListener("click", createConfig);
+  $("setup-create").addEventListener("click", async () => {
+    $("setup-create").disabled = true;
+    try { await createConfig(); }
+    finally { $("setup-create").disabled = false; }
+  });
   $("setup-pull").addEventListener("click", () => pullModel(appState.ollama.model));
   $("setup-use").addEventListener("click", () => useModel($("setup-installed").value));
   $("models-use").addEventListener("click", () => useModel($("models-installed").value));
@@ -977,7 +1039,6 @@ async function init() {
   const savedLanguage = localStorage.getItem("language");
   if (["en", "fr"].includes(savedLanguage)) code = savedLanguage;
   $("lang").value = code;
-  $("setup-language").value = code;
   await loadLanguage(code);
   wire();
   await refreshState();
