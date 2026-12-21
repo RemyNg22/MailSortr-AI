@@ -569,6 +569,7 @@ function showGuide(index, extra = extraAccount) {
   const imageIndex = extra ? [3, 7][index] : index;
   $("guide-app-info").hidden = extra || index !== 2;
   $("guide-test-users").hidden = extra || index !== 3;
+  $("guide-scopes").hidden = extra || index !== 4;
   $("guide-client").hidden = extra || index !== 5;
   $("guide-import").hidden = extra || index !== 6;
   if (!$("guide-import").hidden) {
