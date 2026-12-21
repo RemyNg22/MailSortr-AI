@@ -36,7 +36,7 @@ from mailsortr.defaults import default_config
 from mailsortr.providers import gmail
 from mailsortr.providers.base import ProviderError
 from mailsortr.storage import Storage
-from mailsortr.web.scan import Scan
+from mailsortr.web.scan import Scan, run_scans
 from mailsortr.web.jobs import JobManager, error_code, public_message
 
 TOKEN_HEADER = "X-MailSortr-Token"
@@ -60,18 +60,19 @@ class AppState:
     """
 
     def __init__(self, config_path=None, storage=None, token=None,
-                 provider_factory=None, classifier_factory=None):
+                 provider_factory=None, classifier_factory=None, jobs=None):
         self.config_path = Path(config_path) if config_path else default_config_path()
         self.storage = storage or Storage()
         self.token = token or secrets.token_urlsafe(32)
         self.provider_factory = provider_factory or gmail.connect
         self.classifier_factory = classifier_factory or OllamaClient
-        self.jobs = JobManager()
+        self.jobs = jobs or JobManager()
         self._provider = None
         self._proposals: dict[str, Proposal] = {}
         self._provider_lock = threading.Lock()
         self._proposal_lock = threading.Lock()
-        self.storage.close_stale_runs()
+        if jobs is None:
+            self.storage.close_stale_runs()
 
     # Configuration
 
@@ -274,6 +275,42 @@ def create_app(state: AppState | None = None) -> Flask:
     def start(kind, work):
         return jsonify(job=state.jobs.start(kind, work)), 202
 
+    mailboxes = {"main": state}
+    account_lock = threading.RLock()
+
+    def account_info(key):
+        for item in gmail.accounts():
+            if item["key"] == key:
+                return item
+        raise ValueError("Unknown account.")
+
+    def mailbox(key):
+        if key == "main":
+            return state
+        account_info(key)
+        with account_lock:
+            if key not in mailboxes:
+                mailboxes[key] = AppState(
+                    state.config_path, state.storage, state.token,
+                    lambda: gmail.connect(key), state.classifier_factory, state.jobs,
+                )
+            return mailboxes[key]
+
+    def selection(keys):
+        if keys is None:
+            return {"main": state}
+        if (not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys)
+                or len(keys) != len(set(keys))):
+            raise ValueError("Select one or more accounts.")
+        known = {a["key"]: a for a in gmail.accounts()}
+        if any(not known.get(key, {}).get("address") for key in keys):
+            raise ValueError("Reconnect the selected account.")
+        return {key: mailbox(key) for key in keys}
+
+    def ensure_idle():
+        if state.jobs.is_running():
+            raise BusyError("Wait for the current operation.")
+
     # State and configuration / État et configuration
 
     @app.get("/api/state")
@@ -300,19 +337,27 @@ def create_app(state: AppState | None = None) -> Flask:
         except OllamaError:
             pass
 
-        age = gmail.token_age_days()
+        accounts = gmail.accounts()
+        ages = [gmail.token_age_days(a["key"]) for a in accounts]
+        age = max((value for value in ages if value is not None), default=None)
         return jsonify(
             version=__version__,
             config={"exists": exists, "valid": config is not None, "error": config_error},
             ollama=ollama,
             gmail={
                 "secret_imported": gmail.client_secret_path().exists(),
-                "connected": gmail.token_path().exists(),
+                "connected": bool(accounts),
+                "accounts": accounts,
+                "guide": {lang: [
+                    f"/static/guide/{lang}/{n:02}.png"
+                    if (STATIC_DIR / "guide" / lang / f"{n:02}.png").is_file() else None
+                    for n in range(1, 8)
+                ] for lang in ("fr", "en")},
                 "token_age_days": None if age is None else round(age, 1),
                 "token_warning": age is not None and age >= gmail.TOKEN_WARN_DAYS,
             },
             job=state.jobs.snapshot(),
-            proposals=state.proposal_count(),
+            proposals=sum(box.proposal_count() for box in list(mailboxes.values())),
         )
 
     @app.get("/api/config")
@@ -332,11 +377,12 @@ def create_app(state: AppState | None = None) -> Flask:
         config = parse_config(request.get_json(silent=True))  # raises ConfigError if invalid
         save_config(config, state.config_path)
         valid = {c.id for c in config.all_categories}
-        for item in state.list_proposals():
-            if item.category_id not in valid:
-                replacement = Proposal(item.message, "UNSURE")
-                state.replace_proposal(replacement)
-                state.scan().save(item.message.id, replacement)
+        for box in list(mailboxes.values()):
+            for item in box.list_proposals():
+                if item.category_id not in valid:
+                    replacement = Proposal(item.message, "UNSURE")
+                    box.replace_proposal(replacement)
+                    box.scan().save(item.message.id, replacement)
         return jsonify(config=config_to_dict(config))
 
     # AI models / Modèles d'IA
@@ -372,6 +418,7 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.post("/api/gmail/secret")
     def upload_secret():
+        ensure_idle()
         file = request.files.get("file")
         if file is None:
             raise ValueError("No file received.")
@@ -386,47 +433,72 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.post("/api/gmail/authorize")
     def authorize_gmail():
+        expected = _body().get("account")
+        if expected is not None:
+            account_info(expected)
+
         def work(ctx):
-            ctx.message("Waiting for the Google sign-in in your browser...")
-            address = gmail.authorize(open_browser=True)
-            state.reset_provider()
+            address = gmail.authorize(open_browser=True, expected=expected)
+            for item in gmail.accounts():
+                if item["address"] == address and item["key"] in mailboxes:
+                    mailboxes[item["key"]].reset_provider()
             return {"account": address}
 
         return start("authorize", work)
 
+    @app.put("/api/gmail/profile")
+    def update_profile():
+        ensure_idle()
+        body = _body()
+        item = account_info(body.get("account"))
+        gmail.save_profile(item["key"], item["address"], body.get("name"), body.get("color"))
+        return jsonify(ok=True)
+
     @app.post("/api/gmail/disconnect")
     def disconnect_gmail():
-        if state.jobs.is_running():
-            raise BusyError("Another operation is already running. Wait for it to finish.")
-        gmail.disconnect()
-        state.reset_provider()
+        ensure_idle()
+        key = _body().get("account", "main")
+        account_info(key)
+        with account_lock:
+            gmail.disconnect(key)
+            if key in mailboxes:
+                mailboxes[key].reset_provider()
+                if key != "main":
+                    del mailboxes[key]
         return jsonify(ok=True)
 
     # Sorting and review / Tri et revue
 
     @app.get("/api/scan")
     def scan_status():
-        with state.storage._connect() as db:
-            saved = db.execute("SELECT 1 FROM scans LIMIT 1").fetchone()
-        if not saved or (state._provider is None and not gmail.token_path().exists()):
+        keys = request.args.getlist("account")
+        if keys:
+            scans = {}
+            for key in keys:
+                address = account_info(key)["address"]
+                info = Scan(state.storage, address).status()
+                if info:
+                    scans[key] = info
+            return jsonify(scans=scans)
+        if state._provider is None and not gmail.token_path().exists():
             return jsonify(scan=None)
         return jsonify(scan=state.scan().status())
 
     @app.post("/api/scan/restore")
     def restore_scan():
-        if state.jobs.is_running():
-            raise BusyError("Wait for the current operation.")
-        scan = state.scan()
-        scan.reconcile()
-        state.set_proposals(scan.restore(state.require_config()))
+        ensure_idle()
+        for box in selection(_body().get("accounts")).values():
+            scan = box.scan()
+            scan.reconcile()
+            box.set_proposals(scan.restore(box.require_config()))
         return jsonify(ok=True)
 
     @app.post("/api/scan/discard")
     def discard_scan():
-        if state.jobs.is_running():
-            raise BusyError("Wait for the current operation.")
-        state.scan().discard()
-        state.clear_proposals()
+        ensure_idle()
+        for box in selection(_body().get("accounts")).values():
+            box.scan().discard()
+            box.clear_proposals()
         return jsonify(ok=True)
 
     @app.post("/api/sort")
@@ -443,9 +515,10 @@ def create_app(state: AppState | None = None) -> Flask:
         options = dict(scope=scope, unread=unread_only, fresh=fresh,
                        limit=(limit or state.require_config().max_mails) if scope == "limited" else None)
 
+        boxes = selection(body.get("accounts"))
+
         def work(ctx):
-            sorter = state.sorter()
-            return state.scan().run(sorter, None if resume else options, ctx, state)
+            return run_scans(boxes, None if resume else options, ctx)
 
         return start("sort", work)
 
@@ -455,7 +528,8 @@ def create_app(state: AppState | None = None) -> Flask:
         categories = {c.id: c for c in config.all_categories}
         return jsonify(
             proposals=[_proposal_json(p, categories) for p in
-                       state.list_proposals(max(0, request.args.get("offset", 0, type=int)))],
+                       mailbox(request.args.get("account", "main")).list_proposals(
+                           max(0, request.args.get("offset", 0, type=int)))],
             categories=[
                 {"id": c.id, "name": c.name, "archive": c.archive}
                 for c in config.all_categories
@@ -467,17 +541,16 @@ def create_app(state: AppState | None = None) -> Flask:
         if state.jobs.is_running():
             raise BusyError("Pause the scan first.")
         category_id = _body().get("category_id")
-        proposal = state.get_proposal(message_id)  # ValueError if unknown / ValueError si inconnue
-        sorter = state.sorter(need_ai=False)
+        box = mailbox(_body().get("account", "main"))
+        proposal = box.get_proposal(message_id)  # ValueError if unknown / ValueError si inconnue
+        sorter = box.sorter(need_ai=False)
         corrected = sorter.correct(proposal, str(category_id))  # ValueError if unknown category
-        state.replace_proposal(corrected)
-        state.scan().save(message_id, corrected)
+        box.replace_proposal(corrected)
+        box.scan().save(message_id, corrected)
         categories = {c.id: c for c in state.require_config().all_categories}
         return jsonify(proposal=_proposal_json(corrected, categories))
 
-    @app.post("/api/apply")
-    def apply_proposals():
-        body = _body()
+    def prepare_apply(box, body):
         archive = _opt_bool(body.get("archive"), "archive") or False
         simulate = _opt_bool(body.get("simulate"), "simulate")  # None = use the config / None = valeur de la config
         ids = body.get("ids")
@@ -485,7 +558,7 @@ def create_app(state: AppState | None = None) -> Flask:
             not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)
         ):
             raise ValueError("ids must be a list of strings")
-        selected = state.select_proposals(ids)
+        selected = box.select_proposals(ids)
         if ids is not None and (len(ids) != len(set(ids)) or len(ids) != len(selected)):
             raise ValueError("Invalid selection.")
         manual = body.get("archive_ids")
@@ -498,32 +571,66 @@ def create_app(state: AppState | None = None) -> Flask:
         if not selected:
             raise ValueError("There is nothing to apply. Run a sort first.")
 
+        return box, selected, archive, manual, simulate
+
+    @app.post("/api/apply")
+    def apply_proposals():
+        body = _body()
+        batches = body.get("batches")
+        if batches is None:
+            plans = [prepare_apply(state, body)]
+        else:
+            if not isinstance(batches, dict) or not batches:
+                raise ValueError("Invalid selection.")
+            boxes = selection(list(batches))
+            plans = []
+            for key, batch in batches.items():
+                if (not isinstance(batch, dict) or not batch.get("ids")
+                        or batch.get("address") != account_info(key)["address"]):
+                    raise ValueError("Missing selected messages.")
+                plans.append(prepare_apply(boxes[key], {**batch, "simulate": body.get("simulate")}))
+
         def work(ctx):
-            sorter = state.sorter(need_ai=False)
-            report = sorter.apply(
-                selected, archive=archive, archive_ids=manual, simulate=simulate,
-                progress=ctx.progress, cancel=ctx.cancelled,
+            total = sum(len(plan[1]) for plan in plans)
+            offset = 0
+            reports = []
+            for box, selected, archive, manual, simulate in plans:
+                if ctx.cancelled():
+                    break
+                sorter = box.sorter(need_ai=False)
+                if batches is not None and not any(
+                    boxes[key] is box and batch["address"] == sorter.provider.account
+                    for key, batch in batches.items()
+                ):
+                    raise ValueError("Account changed. Reload the page.")
+                try:
+                    report = sorter.apply(
+                        selected, archive=archive, archive_ids=manual, simulate=simulate,
+                        progress=lambda n, _: ctx.progress(offset + n, total), cancel=ctx.cancelled,
+                    )
+                finally:
+                    if not (sorter.config.simulate if simulate is None else simulate):
+                        scan = box.scan()
+                        scan.reconcile()
+                        box.set_proposals(scan.restore(sorter.config))
+                offset += len(selected)
+                reports.append(report)
+            return dict(
+                run_id=reports[0].run_id if len(reports) == 1 else None,
+                simulate=bool(reports and reports[0].simulate),
+                labeled=sum(r.labeled for r in reports), archived=sum(r.archived for r in reports),
+                failed=sum(r.failed for r in reports), cancelled=ctx.cancelled(),
             )
-            # A simulation keeps the proposals so the user can then apply them for real.
-            # Une simulation garde les propositions pour pouvoir les appliquer ensuite pour de vrai.
-            if not report.simulate:
-                scan = state.scan()
-                scan.reconcile()
-                state.set_proposals(scan.restore(sorter.config))
-            return {
-                "run_id": report.run_id, "simulate": report.simulate,
-                "labeled": report.labeled, "archived": report.archived,
-                "failed": report.failed, "cancelled": report.cancelled,
-            }
 
         return start("apply", work)
 
     @app.post("/api/mark-read")
     def mark_read():
         simulate = _opt_bool(_body().get("simulate"), "simulate")
+        box = mailbox(_body().get("account", "main"))
 
         def work(ctx):
-            sorter = state.sorter(need_ai=False)
+            sorter = box.sorter(need_ai=False)
             report = sorter.mark_all_read(
                 simulate=simulate, progress=ctx.progress, cancel=ctx.cancelled
             )
@@ -542,7 +649,13 @@ def create_app(state: AppState | None = None) -> Flask:
             raise ValueError("run_id is required")
 
         def work(ctx):
-            sorter = state.sorter(need_ai=False)
+            run = state.storage.get_run(run_id)
+            if not run:
+                raise ValueError("Unknown run.")
+            key = next((a["key"] for a in gmail.accounts() if a["address"] == run["account"]), None)
+            if not key and (state._provider is None or state._provider.account != run["account"]):
+                raise ValueError("Reconnect the account that owns this operation.")
+            sorter = mailbox(key or "main").sorter(need_ai=False)
             report = sorter.undo_run(run_id, progress=ctx.progress, cancel=ctx.cancelled)
             return {"undone": report.undone, "failed": report.failed, "cancelled": report.cancelled}
 
@@ -552,11 +665,11 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.get("/api/dashboard")
     def dashboard():
-        return jsonify(state.storage.dashboard())
+        return jsonify(state.storage.dashboard(request.args.get("account")))
 
     @app.get("/api/history")
     def get_history():
-        runs = [{**run, "simulate": bool(run["simulate"])} for run in state.storage.list_runs(50)]
+        runs = [{**run, "simulate": bool(run["simulate"])} for run in state.storage.list_runs(50, request.args.get("account"))]
         return jsonify(runs=runs)
 
     @app.get("/api/history/<int:run_id>")
@@ -572,7 +685,8 @@ def create_app(state: AppState | None = None) -> Flask:
         if state.jobs.is_running():
             raise BusyError("Another operation is already running. Wait for it to finish.")
         state.storage.purge_history()
-        state.clear_proposals()
+        for box in list(mailboxes.values()):
+            box.clear_proposals()
         return jsonify(ok=True)
 
     # Current job / Tâche en cours

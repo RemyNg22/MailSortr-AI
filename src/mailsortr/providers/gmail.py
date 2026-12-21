@@ -8,8 +8,10 @@ Les fichiers (client secret, jeton) sont dans le dossier de données de l'utilis
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import re
 import shutil
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -52,12 +54,62 @@ def client_secret_path() -> Path:
     return data_dir() / "client_secret.json"
 
 
-def token_path() -> Path:
-    return data_dir() / "token.json"
+def _folder(key="main"):
+    if key == "main":
+        return data_dir()
+    if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise ValueError("Invalid account identifier.")
+    return data_dir() / "accounts" / key
 
 
-def _authorized_at_path() -> Path:
-    return data_dir() / "authorized_at.txt"
+def token_path(key="main") -> Path:
+    return _folder(key) / "token.json"
+
+
+def _authorized_at_path(key="main") -> Path:
+    return _folder(key) / "authorized_at.txt"
+
+
+COLORS = ("teal", "blue", "amber", "purple")
+
+
+def profile(key):
+    try:
+        return json.loads((_folder(key) / "profile.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def save_profile(key, address, name, color):
+    if not address or not isinstance(name, str) or len(name.strip()) > 40 or color not in COLORS:
+        raise ValueError("Invalid account settings.")
+    folder = _folder(key)
+    folder.mkdir(parents=True, exist_ok=True)
+    data = dict(address=address, name=name.strip(), color=color)
+    temp = folder / "profile.tmp"
+    temp.write_text(json.dumps(data), encoding="utf-8")
+    _restrict(temp)
+    os.replace(temp, folder / "profile.json")
+
+
+def accounts():
+    # Keep the original CLI account in place. / Conserver le compte CLI à son emplacement.
+    keys = ["main"] + sorted(p.name for p in (data_dir() / "accounts").glob("*")
+                             if p.is_dir() and re.fullmatch(r"[a-f0-9]{64}", p.name))
+    result = []
+    for key in keys:
+        if not token_path(key).exists():
+            continue
+        item = profile(key)
+        if not item:
+            try:
+                address = connect(key).account
+                save_profile(key, address, "", COLORS[len(result) % len(COLORS)])
+                item = profile(key)
+            except (AuthError, ProviderError, OSError):
+                item = dict(address="", name="", color="teal")
+        result.append(dict(key=key, **item))
+    return result
 
 
 def import_client_secret(source: Path) -> None:
@@ -93,8 +145,8 @@ def _restrict(path: Path) -> None:
         pass
 
 
-def _save_token(credentials: Credentials) -> None:
-    path = token_path()
+def _save_token(credentials: Credentials, key="main") -> None:
+    path = token_path(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
     temp.write_text(credentials.to_json(), encoding="utf-8")
@@ -102,7 +154,7 @@ def _save_token(credentials: Credentials) -> None:
     os.replace(temp, path)  # atomic: no half-written token / atomique : jamais de jeton à moitié écrit
 
 
-def authorize(open_browser: bool = True) -> str:
+def authorize(open_browser: bool = True, expected=None) -> str:
     """Runs the Google sign-in in the browser and stores the token. Returns the address.
     Lance la connexion Google dans le navigateur et stocke le jeton. Retourne l'adresse.
     """
@@ -116,22 +168,40 @@ def authorize(open_browser: bool = True) -> str:
             host="localhost",
             port=0,  # any free port / n'importe quel port libre
             open_browser=open_browser,
+            prompt="select_account consent",
             authorization_prompt_message="Open this link in your browser:\n{url}\n",
             success_message="MailSortr AI is connected. You can close this tab.",
         )
     except Exception as error:  # the OAuth libraries raise many different errors
         raise AuthError(f"Google authorization failed: {error}") from error
 
-    _save_token(credentials)
-    _authorized_at_path().write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
-    return _fetch_address(build("gmail", "v1", credentials=credentials, cache_discovery=False))
+    address = _fetch_address(build("gmail", "v1", credentials=credentials, cache_discovery=False))
+    known = accounts()
+    match = next((a for a in known if a["address"] == address), None)
+    if expected is not None:
+        old = next((a for a in known if a["key"] == expected), None)
+        if not old or old["address"] != address or (match and match != old):
+            raise AuthError("Please select the original Google account.")
+        key = expected
+    elif match:
+        key = match["key"]
+    else:
+        key = hashlib.sha256(address.encode()).hexdigest() if token_path().exists() else "main"
+    if any(item["key"] == key and item["address"] != address for item in known):
+        raise AuthError("Disconnect the unidentified account before adding it again.")
+    previous = profile(key)
+    if not previous or previous["address"] != address:
+        save_profile(key, address, "", COLORS[len(known) % len(COLORS)])
+    _save_token(credentials, key)
+    _authorized_at_path(key).write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+    return address
 
 
-def load_credentials() -> Credentials:
+def load_credentials(key="main") -> Credentials:
     """Loads the stored token and refreshes it if needed.
     Charge le jeton stocké et le rafraîchit si nécessaire.
     """
-    path = token_path()
+    path = token_path(key)
     if not path.exists():
         raise AuthError("Gmail is not connected yet.")
     try:
@@ -147,38 +217,42 @@ def load_credentials() -> Credentials:
                 raise AuthError("The token expired or was revoked. Please reconnect.") from error
             except TransportError as error:
                 raise ProviderError("Network error while refreshing the token.") from error
-            _save_token(credentials)
+            _save_token(credentials, key)
         else:
             raise AuthError("The token is no longer valid. Please reconnect.")
     return credentials
 
 
-def token_age_days() -> float | None:
+def token_age_days(key="main") -> float | None:
     """Days since the last authorization, or None if unknown.
     Jours écoulés depuis la dernière autorisation, ou None si inconnu.
     """
     try:
-        text = _authorized_at_path().read_text(encoding="utf-8").strip()
+        text = _authorized_at_path(key).read_text(encoding="utf-8").strip()
         authorized = datetime.fromisoformat(text)
         return (datetime.now(timezone.utc) - authorized).total_seconds() / 86400
     except (OSError, ValueError):
         return None
 
 
-def disconnect() -> None:
+def disconnect(key="main") -> None:
     """Deletes the local token only. Nothing is deleted in the Gmail account.
     Supprime uniquement le jeton local. Rien n'est supprimé dans le compte Gmail.
     """
-    for path in (token_path(), _authorized_at_path()):
+    for path in (token_path(key), _authorized_at_path(key), _folder(key) / "profile.json"):
         try:
             path.unlink()
         except FileNotFoundError:
             pass
 
 
-def connect() -> "GmailProvider":
-    service = build("gmail", "v1", credentials=load_credentials(), cache_discovery=False)
-    return GmailProvider(service, _fetch_address(service))
+def connect(key="main") -> "GmailProvider":
+    service = build("gmail", "v1", credentials=load_credentials(key), cache_discovery=False)
+    address = _fetch_address(service)
+    saved = profile(key)
+    if saved and saved["address"] != address:
+        raise AuthError("The connected account has changed.")
+    return GmailProvider(service, address)
 
 
 def _fetch_address(service) -> str:

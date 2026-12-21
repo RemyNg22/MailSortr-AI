@@ -331,3 +331,139 @@ def test_archive_rechecks_star_after_analysis(api):
     api.post("/api/apply", {"ids": ["m2"], "archive_ids": ["m2"], "simulate": False})
     assert api.job()["result"]["archived"] == 0
     assert "m2" in api.provider.inbox
+
+
+@pytest.fixture
+def pair(api, monkeypatch):
+    other = FakeProvider(MESSAGES)
+    other.account = "work@example.com"
+    boxes = {"main": api.provider, "work": other}
+    monkeypatch.setattr(gmail, "accounts", lambda: [
+        dict(key=k, address=v.account, color="teal", name=k) for k, v in boxes.items()
+    ])
+    monkeypatch.setattr(gmail, "connect", lambda key: boxes[key])
+    return boxes
+
+
+def test_combined_sort_filter_apply_and_undo(api, pair):
+    order = []
+    for key, provider in pair.items():
+        get = provider.get_message
+
+        def record(mid, key=key, get=get):
+            order.append(key)
+            return get(mid)
+
+        provider.get_message = record
+    assert api.post("/api/sort", {"accounts": list(pair)}).status_code == 202
+    job = api.job()
+    assert job["result"]["count"] == 8
+    assert order == ["main", "work"] * 4
+    assert job["done"] == job["total"] == 8
+    api.post("/api/proposals/m1/correct", {"account": "work", "category_id": "PROMO"})
+    assert api.state.get_proposal("m1").category_id == "BANK"
+    batches = {
+        key: dict(address=p.account, ids=["m1"], archive_ids=["m1"] if key == "work" else [])
+        for key, p in pair.items()
+    }
+    assert api.post("/api/apply", {"batches": batches, "simulate": False}).status_code == 202
+    result = api.job()["result"]
+    assert (result["labeled"], result["archived"]) == (2, 1)
+    assert "m1" in pair["main"].inbox and "m1" not in pair["work"].inbox
+    assert api.get("/api/dashboard").get_json()["sorted"] == 2
+    assert sum(api.get("/api/dashboard").get_json()["daily"].values()) == 2
+    assert api.get("/api/dashboard?account=me@example.com").get_json()["archived"] == 0
+    runs = api.get("/api/history?account=work@example.com").get_json()["runs"]
+    assert len(runs) == 1 and runs[0]["account"] == pair["work"].account
+    api.post("/api/undo", {"run_id": runs[0]["id"]})
+    assert api.job()["result"]["undone"] == 2
+    assert pair["main"].labels["m1"] and not pair["work"].labels["m1"]
+
+
+def test_selection_and_wrong_account_rejected(api, pair):
+    assert api.post("/api/sort", {"accounts": []}).status_code == 400
+    assert api.post("/api/sort", {"accounts": ["unknown"]}).status_code == 400
+    api.post("/api/sort", {"accounts": ["work"]})
+    assert api.job()["result"]["count"] == 4
+    assert api.state.proposal_count() == 0
+    body = {"batches": {"work": {"ids": ["m1"], "address": pair["main"].account}}}
+    assert api.post("/api/apply", body).status_code == 400
+    assert not pair["main"].calls and not pair["work"].calls
+
+
+def test_group_pause_resume_and_discard(api, pair):
+    original = pair["work"].get_message
+
+    def stop(mid):
+        api.state.jobs.cancel()
+        return original(mid)
+
+    pair["work"].get_message = stop
+    api.post("/api/sort", {"accounts": list(pair)})
+    assert api.job()["state"] == "cancelled"
+    path = "/api/scan?account=main&account=work"
+    assert [s["done"] for s in api.get(path).get_json()["scans"].values()] == [1, 1]
+    pair["work"].get_message = original
+    api.post("/api/sort", {"accounts": ["work"], "resume": True})
+    assert api.job()["result"]["count"] == 4
+    assert api.get(path).get_json()["scans"]["main"]["done"] == 1
+    api.post("/api/scan/discard", {"accounts": ["work"]})
+    assert list(api.get(path).get_json()["scans"]) == ["main"]
+
+
+def test_legacy_account_and_disconnect(api, monkeypatch):
+    gmail.data_dir().mkdir(parents=True)
+    gmail.token_path().touch()
+    monkeypatch.setattr(gmail, "connect", lambda key: api.provider)
+    assert gmail.accounts()[0]["address"] == api.provider.account
+    key = "a" * 64
+    gmail.save_profile(key, "work@example.com", "", "teal")
+    gmail.token_path(key).touch()
+    body = dict(account=key, name="Office", color="blue")
+    assert api.put("/api/gmail/profile", body).status_code == 200
+    assert gmail.profile(key)["name"] == "Office"
+    assert api.post("/api/gmail/disconnect", {"account": key}).status_code == 200
+    assert gmail.token_path().exists() and not gmail.token_path(key).exists()
+    assert len(gmail.accounts()) == 1
+
+
+def test_wrong_login_never_replaces_account(api, monkeypatch):
+    from types import SimpleNamespace
+    from mailsortr.providers.base import AuthError
+
+    gmail.save_profile("main", api.provider.account, "", "teal")
+    gmail.token_path().touch()
+    gmail.client_secret_path().touch()
+    flow = SimpleNamespace(run_local_server=lambda **kwargs: object())
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_secrets_file", lambda *args: flow)
+    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: object())
+    monkeypatch.setattr(gmail, "_fetch_address", lambda service: "different@example.com")
+    with pytest.raises(AuthError):
+        gmail.authorize(expected="main")
+    assert gmail.accounts()[0]["address"] == api.provider.account
+
+
+def test_add_reconnect_and_remove_two_accounts(api, monkeypatch):
+    from types import SimpleNamespace
+
+    gmail.data_dir().mkdir(parents=True)
+    gmail.client_secret_path().touch()
+    addresses = iter(["personal@example.com", "work@example.com", "work@example.com"])
+    credentials = SimpleNamespace(to_json=lambda: "{}")
+    flow = SimpleNamespace(run_local_server=lambda **kwargs: credentials)
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_secrets_file", lambda *args: flow)
+    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: object())
+    monkeypatch.setattr(gmail, "_fetch_address", lambda service: next(addresses))
+    for _ in range(2):
+        api.post("/api/gmail/authorize")
+        assert api.job()["state"] == "done"
+    first, second = gmail.accounts()
+    assert first["address"] == "personal@example.com"
+    assert second["address"] == "work@example.com"
+    assert gmail.token_path(first["key"]) != gmail.token_path(second["key"])
+    api.post("/api/gmail/authorize", {"account": second["key"]})
+    assert api.job()["state"] == "done"
+    assert gmail.accounts() == [first, second]
+    api.post("/api/gmail/disconnect", {"account": first["key"]})
+    assert gmail.accounts() == [second]
+    assert api.get("/api/state").get_json()["gmail"]["connected"]

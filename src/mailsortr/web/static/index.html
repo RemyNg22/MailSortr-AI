@@ -31,6 +31,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
       <span data-i18n="tab.models"></span>
     </button>
+    <button class="tab" data-tab="accounts">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="7" r="4"/><path d="M2 21v-2a8 7 0 0 1 16 0v2M19 6v6m-3-3h6"/></svg>
+      <span data-i18n="tab.accounts"></span>
+    </button>
     <button class="tab" data-tab="settings">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z"/></svg>
       <span data-i18n="tab.settings"></span>
@@ -66,6 +70,34 @@
       </div>
     </form>
   </dialog>
+  <dialog id="gmail-guide" aria-labelledby="guide-title">
+    <div class="row between">
+      <strong id="guide-title" data-i18n="accounts.guide"></strong>
+      <button id="guide-close" data-i18n="accounts.close"></button>
+    </div>
+    <p id="guide-step" aria-live="polite"></p>
+    <progress id="guide-progress" max="7" aria-labelledby="guide-step"></progress>
+        <ol>
+          <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer" data-i18n="setup.project"></a>
+            <span data-i18n="setup.projectHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener noreferrer" data-i18n="setup.api"></a>
+            <span data-i18n="setup.apiHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener noreferrer" data-i18n="setup.brand"></a>
+            <span data-i18n="setup.brandHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" data-i18n="setup.audience"></a>
+            <span data-i18n="setup.audienceHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer" data-i18n="setup.access"></a>
+            <span data-i18n="setup.accessHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer" data-i18n="setup.client"></a>
+            <span data-i18n="setup.clientHelp"></span></li>
+          <li><strong data-i18n="accounts.json"></strong> <span data-i18n="accounts.jsonHelp"></span></li>
+        </ol>
+    <button id="guide-image" hidden><img id="guide-shot" alt=""></button>
+    <div class="row between">
+      <button id="guide-prev" data-i18n="review.previous"></button>
+      <button id="guide-next" data-i18n="review.next"></button>
+    </div>
+  </dialog>
   <main>
     <div id="saved-scan" class="step" hidden>
       <strong id="scan-info"></strong>
@@ -81,6 +113,7 @@
 
   <section id="progress" class="card" hidden>
     <p id="progress-text"></p>
+    <div id="mailbox-progress"></div>
     <progress id="progress-bar" max="1"></progress>
     <p id="progress-hint" class="hint" data-i18n="progress.keepOpen"></p>
     <button id="cancel" class="secondary" data-i18n="progress.cancel"></button>
@@ -125,22 +158,9 @@
     </div>
 
     <div id="setup-gmail" class="step" hidden>
+      <button id="setup-guide" class="link" data-i18n="accounts.guide"></button>
       <p id="gmail-instructions"></p>
       <div id="setup-secret" hidden>
-        <ol>
-          <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer" data-i18n="setup.project"></a>
-            <span data-i18n="setup.projectHelp"></span></li>
-          <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener noreferrer" data-i18n="setup.api"></a>
-            <span data-i18n="setup.apiHelp"></span></li>
-          <li><a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener noreferrer" data-i18n="setup.brand"></a>
-            <span data-i18n="setup.brandHelp"></span></li>
-          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" data-i18n="setup.audience"></a>
-            <span data-i18n="setup.audienceHelp"></span></li>
-          <li><a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer" data-i18n="setup.access"></a>
-            <span data-i18n="setup.accessHelp"></span></li>
-          <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer" data-i18n="setup.client"></a>
-            <span data-i18n="setup.clientHelp"></span></li>
-        </ol>
         <label for="secret-file" data-i18n="setup.file"></label>
         <input type="file" id="secret-file" accept=".json,application/json">
         <button id="secret-import" class="primary needs-idle" data-i18n="setup.gmail.import"></button>
@@ -157,6 +177,9 @@
     </div>
   </section>
 
+    <label class="row" id="filter-row" hidden>
+      <span data-i18n="accounts.filter"></span><select id="account-filter"></select>
+    </label>
     <section id="tab-home">
       <div class="heading">
         <h2 data-i18n="tab.home"></h2>
@@ -183,7 +206,8 @@
       <div class="table-wrap" id="recent" hidden>
         <table>
           <thead><tr>
-            <th data-i18n="history.col.date"></th>
+            <th data-i18n="accounts.account"></th>
+                <th data-i18n="history.col.date"></th>
             <th data-i18n="history.col.mode"></th>
             <th data-i18n="sort.limit"></th>
             <th data-i18n="history.col.status"></th>
@@ -202,6 +226,15 @@
         <div id="category-list"></div>
       </div>
     </section>
+    <section id="tab-accounts" hidden>
+      <div class="heading">
+        <h2 data-i18n="tab.accounts"></h2>
+        <button id="add-account" class="primary needs-idle" data-i18n="accounts.add"></button>
+      </div>
+      <p class="hint" data-i18n="accounts.help"></p>
+      <div id="account-list"></div>
+      <button id="open-guide" class="link" data-i18n="accounts.guide"></button>
+    </section>
     <section id="tab-settings" hidden>
       <h2 data-i18n="tab.settings"></h2>
       <label class="row"><span data-i18n="settings.theme"></span>
@@ -218,6 +251,11 @@
       <div class="card">
         <h2 data-i18n="sort.title"></h2>
         <p data-i18n="sort.intro"></p>
+        <fieldset id="mailboxes">
+          <legend data-i18n="accounts.choose"></legend>
+          <label><input id="all-mailboxes" type="checkbox"> <span data-i18n="accounts.all"></span></label>
+          <div id="mailbox-options"></div>
+        </fieldset>
         <div class="row">
           <label><span class="visually-hidden" data-i18n="sort.scope"></span>
             <select id="scope" class="needs-idle">
@@ -226,7 +264,7 @@
               <option value="limited" selected data-i18n="sort.limited"></option>
             </select>
           </label>
-          <label id="limit-label"><span data-i18n="sort.limit"></span>
+          <label id="limit-label"><span data-i18n="accounts.limit"></span>
             <input id="limit" type="number" min="1" max="1000" required value="50">
           </label>
           <label><input id="unread-only" type="checkbox"> <span data-i18n="sort.unreadOnly"></span></label>
@@ -242,6 +280,7 @@
 
       <div id="review" class="card" hidden>
         <h2 data-i18n="review.title"></h2>
+        <label><span data-i18n="accounts.filter"></span> <select id="review-filter"></select></label>
         <p id="review-count" aria-live="polite"></p>
         <div class="row">
           <button id="select-all" data-i18n="review.all"></button>
@@ -256,6 +295,7 @@
             <thead>
               <tr>
                 <th data-i18n="review.select"></th>
+                <th data-i18n="accounts.account"></th>
                 <th data-i18n="review.sender"></th>
                 <th data-i18n="review.subject"></th>
                 <th data-i18n="review.category"></th>
@@ -282,6 +322,7 @@
         <h2 data-i18n="markread.title"></h2>
         <p data-i18n="markread.help"></p>
         <label><input id="mr-simulate" type="checkbox" checked> <span data-i18n="review.simulate"></span></label>
+        <label><span data-i18n="accounts.account"></span> <select id="read-account"></select></label>
         <button id="markread" class="needs-idle needs-ready" data-i18n="markread.start"></button>
       </div>
     </section>
@@ -298,6 +339,7 @@
             <thead>
               <tr>
                 <th>#</th>
+                <th data-i18n="accounts.account"></th>
                 <th data-i18n="history.col.date"></th>
                 <th data-i18n="history.col.mode"></th>
                 <th data-i18n="history.col.type"></th>

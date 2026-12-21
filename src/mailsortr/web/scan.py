@@ -94,48 +94,72 @@ class Scan:
             db.execute("UPDATE scans SET listed=1, skipped=? WHERE account=?",
                        (len(seen)-len(todo), self.account))
 
-    def run(self, sorter, options, ctx, state):
-        with _exclusive():
-            resume = options is None
-            if options is not None:
-                with self.storage._connect() as db:
-                    db.execute("DELETE FROM scans WHERE account=?", (self.account,))
-                    db.execute("INSERT INTO scans(account,options) VALUES (?,?)",
-                               (self.account, json.dumps(options)))
-                state.clear_proposals()
+    def steps(self, sorter, options, ctx, state):
+        resume = options is None
+        if options is not None:
+            with self.storage._connect() as db:
+                db.execute("DELETE FROM scans WHERE account=?", (self.account,))
+                db.execute("INSERT INTO scans(account,options) VALUES (?,?)",
+                           (self.account, json.dumps(options)))
+            state.clear_proposals()
+        info = self.status()
+        if not info:
+            raise ValueError("No saved scan.")
+        options = info["options"]
+        if not info["listed"]:
+            self.inventory(sorter.provider, options, ctx)
+            info = self.status()
+        if resume and info["listed"]:
+            self.reconcile()
             info = self.status()
             if not info:
-                raise ValueError("No saved scan.")
-            options = info["options"]
-            if not info["listed"]:
-                self.inventory(sorter.provider, options, ctx)
-                info = self.status()
-            if resume and info["listed"]:
-                self.reconcile()
-                info = self.status()
-                if not info:
-                    state.clear_proposals()
-                    return dict(count=0, skipped=0, failed=0, cancelled=False)
-            state.set_proposals(self.restore(sorter.config))
-            ctx.progress(info["done"], info["total"])
-            with self.storage._connect() as db:
-                pending = db.execute("""
-                    SELECT gmail_id FROM scan_items WHERE account=? AND state='pending' ORDER BY rowid
-                """, (self.account,)).fetchall()
-            for index, row in enumerate(pending, info["done"] + 1):
-                if ctx.cancelled():
-                    break
-                mid = row["gmail_id"]
-                try:
-                    proposal = sorter.classify_one(mid, not options["fresh"])
-                except AuthError:
-                    raise
-                except ProviderError:
-                    proposal = None
-                self.save(mid, proposal)
-                if proposal:
-                    state.replace_proposal(proposal)
-                ctx.progress(index, info["total"])
-            info = self.status()
-            return dict(count=state.proposal_count(), skipped=info["skipped"],
-                        failed=info["failed"], cancelled=ctx.cancelled())
+                state.clear_proposals()
+                return
+        state.set_proposals(self.restore(sorter.config))
+        yield info["done"], info["total"]
+        with self.storage._connect() as db:
+            pending = db.execute("""
+                SELECT gmail_id FROM scan_items WHERE account=? AND state='pending' ORDER BY rowid
+            """, (self.account,)).fetchall()
+        for index, row in enumerate(pending, info["done"] + 1):
+            if ctx.cancelled():
+                break
+            mid = row["gmail_id"]
+            try:
+                proposal = sorter.classify_one(mid, not options["fresh"])
+            except AuthError:
+                raise
+            except ProviderError:
+                proposal = None
+            self.save(mid, proposal)
+            if proposal:
+                state.replace_proposal(proposal)
+            yield index, info["total"]
+
+
+def run_scans(boxes, options, ctx):
+    """One message per mailbox per round. / Un message par boîte à chaque tour."""
+    progress = {}
+    streams = {}
+    with _exclusive():
+        for key, box in boxes.items():
+            sorter = box.sorter()
+            scan = box.scan()
+            if options is None and not scan.status():
+                continue
+            streams[key] = scan.steps(sorter, options, ctx, box)
+        while streams:
+            for key, stream in list(streams.items()):
+                point = next(stream, None)
+                if point is None:
+                    del streams[key]
+                    continue
+                progress[key] = point
+                ctx.progress(sum(n for n, _ in progress.values()), sum(t for _, t in progress.values()))
+                ctx.message(json.dumps(progress))
+            if ctx.cancelled():
+                break
+    summaries = [box.scan().status() or {} for box in boxes.values()]
+    return dict(count=sum(box.proposal_count() for box in boxes.values()),
+                skipped=sum(item.get("skipped", 0) for item in summaries),
+                failed=sum(item.get("failed", 0) for item in summaries), cancelled=ctx.cancelled())

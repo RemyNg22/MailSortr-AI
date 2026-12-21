@@ -106,10 +106,13 @@ function setBusy(value) {
 
 function updateButtons() {
   const ready = Boolean(appState && appState.ready);
+  $("mailboxes").disabled = busy || correcting;
+  $("all-mailboxes").disabled = busy || correcting;
   document.querySelectorAll(".needs-idle, .needs-ready").forEach((element) => {
     const waitsForIdle = element.classList.contains("needs-idle") && busy;
     const waitsForReady = element.classList.contains("needs-ready") && !ready;
-    element.disabled = waitsForIdle || waitsForReady;
+    element.disabled = waitsForIdle || waitsForReady || (element.id === "sort" && !chosen.size)
+      || (element.id === "markread" && !accounts.length);
   });
 }
 
@@ -141,6 +144,7 @@ function updateProgress(job) {
       text += ` · ${t("progress.eta", { time: formatDuration(perItem * (job.total - job.done)) })}`;
     }
   }
+  progressByAccount(job);
   $("progress-text").textContent = text;
   $("cancel").disabled = job.cancel_requested;
   $("cancel").textContent = t(job.kind === "sort" ? "scan.pause" : "progress.cancel");
@@ -232,7 +236,8 @@ async function afterJob(job) {
 function showResult(job) {
   const result = job.result || {};
   const prefix = job.kind === "apply" ? "result.apply" : "result.markread";
-  $("result-text").textContent = t(`${prefix}.${result.simulate ? "simulated" : "done"}`, result);
+  $("result-text").textContent = result.run_id === null ? t("accounts.applied", result)
+    : t(`${prefix}.${result.simulate ? "simulated" : "done"}`, result);
   lastRunId = result.simulate ? null : result.run_id;
   $("undo-last").hidden = lastRunId === null;
   $("result").hidden = false;
@@ -247,6 +252,7 @@ async function refreshState() {
     handleError(error);
     return;
   }
+  renderAccounts();
   await loadPreferences();
   await refreshScan();
   if (activeTab === "home") await loadDashboard();
@@ -287,7 +293,10 @@ function renderStatus() {
   }
   gmail.className = `badge ${s.gmail.connected ? (s.gmail.token_warning ? "warn" : "ok") : "bad"}`;
 
-  $("reconnect").hidden = !(s.gmail.connected && s.gmail.secret_imported);
+  $("reconnect").hidden = !s.gmail.connected;
+  $("reconnect").textContent = t("tab.accounts");
+  if (accounts.length > 1) gmail.textContent = t("accounts.total", { count: accounts.length });
+  if (s.gmail.connected && !accounts.length) gmail.textContent = t("accounts.unknown");
   const warning = $("token-warning");
   warning.hidden = !s.gmail.token_warning;
   if (s.gmail.token_warning) warning.textContent = t("status.gmail.warning", { days: s.gmail.token_age_days });
@@ -364,8 +373,9 @@ function renderSetup() {
   if (step === 3) {
     $("gmail-instructions").textContent = s.gmail.connected ? t("status.gmail.ok")
       : s.gmail.secret_imported ? t("setup.authorize") : t("setup.gmail.help");
-    $("setup-secret").hidden = s.gmail.connected || s.gmail.secret_imported;
-    $("setup-connect").hidden = s.gmail.connected || !s.gmail.secret_imported;
+    $("setup-secret").hidden = s.gmail.secret_imported;
+    $("setup-connect").hidden = !s.gmail.secret_imported;
+    $("setup-connect").textContent = t(s.gmail.connected ? "accounts.add" : "setup.gmail.connect");
   }
 }
 
@@ -466,7 +476,10 @@ async function importSecret() {
 }
 
 async function connectGmail() {
-  await afterJob(await startJob("/api/gmail/authorize"));
+  const account = pendingConnection;
+  pendingConnection = null;
+  await afterJob(await startJob("/api/gmail/authorize", { account }));
+  await loadProposals();
 }
 
 // Building table rows / Construction des lignes de tableau
@@ -489,6 +502,214 @@ function categoryLabel(category) {
   return category.id === "UNSURE" ? t("category.unsure") : category.name;
 }
 
+// Gmail accounts / Comptes Gmail
+let accounts = [];
+let chosen = new Set();
+let pendingConnection = null;
+let guideIndex = 0;
+let accountVersion = "";
+
+function showGuide(index) {
+  const guide = $("gmail-guide");
+  const steps = guide.querySelectorAll("li");
+  guideIndex = index;
+  guide.classList.remove("zoom");
+  steps.forEach((step, n) => step.hidden = n !== index);
+  $("guide-step").textContent = t("accounts.step", { n: index + 1, total: steps.length });
+  $("guide-progress").value = index + 1;
+  $("guide-prev").disabled = index === 0;
+  $("guide-next").textContent = index === steps.length - 1 ? t("accounts.close") : t("review.next");
+  const shot = appState?.gmail.guide?.[lang]?.[index];
+  $("guide-image").hidden = !shot;
+  if (shot) {
+    $("guide-shot").src = shot;
+    $("guide-shot").alt = steps[index].textContent.trim();
+  }
+  if (!guide.open) guide.showModal();
+}
+
+function boxName(a) {
+  const address = a.address || t("accounts.unknown");
+  return a.name ? a.name + " · " + address : address;
+}
+
+function accountCell(address) {
+  const a = accounts.find(item => item.address === address);
+  const td = cell(a ? boxName(a) : address);
+  td.className = "mailbox " + (a?.color || "");
+  return td;
+}
+
+function selectedBoxes() {
+  return accounts.filter(a => chosen.has(a.key));
+}
+
+function keys() {
+  return selectedBoxes().map(a => a.key);
+}
+
+function filteredProposals() {
+  const key = $("review-filter").value;
+  return key ? proposals.filter(p => p.account === key) : proposals;
+}
+
+function options(id, items, all, value) {
+  const select = $(id);
+  const previous = select.value;
+  select.replaceChildren(...items.map(a => new Option(boxName(a), a[value])));
+  if (all) select.prepend(new Option(t("accounts.all"), ""));
+  select.value = items.some(a => a[value] === previous) ? previous : select.options[0]?.value || "";
+}
+
+async function changeSelection() {
+  chosen = new Set([...$("mailbox-options").querySelectorAll(":checked")].map(el => el.value));
+  page = 0;
+  proposals = [];
+  renderPage();
+  syncSelection();
+  await Promise.all([refreshScan(), loadProposals()]);
+}
+
+function syncSelection() {
+  const all = $("all-mailboxes");
+  all.checked = accounts.length > 0 && chosen.size === accounts.length;
+  all.indeterminate = chosen.size > 0 && !all.checked;
+  options("review-filter", selectedBoxes(), true, "key");
+  $("sort").disabled = !chosen.size || busy || !appState.ready;
+}
+
+async function beginConnection(key = null) {
+  pendingConnection = key;
+  if (!appState.gmail.secret_imported) {
+    goToStep(3);
+    return;
+  }
+  await connectGmail();
+}
+
+function accountForm(a) {
+  const form = document.createElement("form");
+  form.className = "step";
+  const title = document.createElement("strong");
+  title.className = "mailbox " + a.color;
+  title.textContent = a.address || t("accounts.unknown");
+  const row = document.createElement("div");
+  row.className = "row";
+  const name = document.createElement("input");
+  name.maxLength = 40;
+  name.placeholder = t("accounts.name");
+  name.value = a.name;
+  name.setAttribute("aria-label", name.placeholder);
+  const color = document.createElement("select");
+  color.setAttribute("aria-label", t("accounts.color"));
+  const colors = {
+    teal: t("accounts.teal"), blue: t("accounts.blue"),
+    amber: t("accounts.amber"), purple: t("accounts.purple"),
+  };
+  for (const [id, label] of Object.entries(colors)) {
+    color.append(new Option(label, id, false, a.color === id));
+  }
+  const save = document.createElement("button");
+  save.className = "small needs-idle";
+  save.textContent = t("cat.save");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await api("/api/gmail/profile", { method: "PUT", json: {
+        account: a.key, name: name.value, color: color.value,
+      }});
+      await refreshState();
+      renderPage();
+    } catch (error) { handleError(error); }
+  };
+  const reconnect = button(t("status.reconnect"), () => beginConnection(a.key), "small needs-idle");
+  const disconnect = button(t("accounts.disconnect"), async () => {
+    if (!confirm(t("accounts.confirm", { account: boxName(a) }))) return;
+    try {
+      await api("/api/gmail/disconnect", { json: { account: a.key } });
+      await refreshState();
+      await loadProposals();
+    } catch (error) { handleError(error); }
+  }, "small danger needs-idle");
+  reconnect.type = disconnect.type = "button";
+  if (a.address) row.append(name, color, save, reconnect);
+  else {
+    const hint = document.createElement("span");
+    hint.textContent = t("accounts.retry");
+    row.append(hint);
+  }
+  row.append(disconnect);
+  form.append(title, row);
+  return form;
+}
+
+function renderAccounts() {
+  const next = appState.gmail.accounts || [];
+  const version = JSON.stringify([lang, next]);
+  if (version !== accountVersion) {
+    const old = accounts;
+    accounts = next.filter(a => a.address);
+    chosen = new Set(accounts.filter(a => chosen.has(a.key) || !old.some(b => b.key === a.key)).map(a => a.key));
+    accountVersion = version;
+    proposals = proposals.filter(p => next.some(a => a.key === p.account && a.address === p.address));
+    $("account-list").replaceChildren(...next.map(accountForm));
+    $("mailbox-options").replaceChildren(...accounts.map(a => {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = a.key;
+      input.checked = chosen.has(a.key);
+      input.onchange = changeSelection;
+      const text = document.createElement("span");
+      text.textContent = boxName(a);
+      text.className = "mailbox " + a.color;
+      label.append(input, " ", text);
+      return label;
+    }));
+    options("account-filter", accounts.filter(a => a.address), true, "address");
+    options("read-account", accounts, false, "key");
+    syncSelection();
+    renderPage();
+  }
+  $("mailboxes").hidden = !accounts.length;
+  $("filter-row").hidden = !["history", "home"].includes(activeTab);
+}
+
+function wireAccounts() {
+  $("open-guide").onclick = $("setup-guide").onclick = () => showGuide(0);
+  $("guide-close").onclick = () => $("gmail-guide").close();
+  $("guide-prev").onclick = () => showGuide(guideIndex - 1);
+  $("guide-next").onclick = () => guideIndex === 6 ? $("gmail-guide").close() : showGuide(guideIndex + 1);
+  $("guide-image").onclick = () => $("gmail-guide").classList.toggle("zoom");
+  $("add-account").onclick = () => beginConnection();
+  $("account-filter").onchange = () => activeTab === "history" ? loadHistory() : loadDashboard();
+  $("review-filter").onchange = () => { page = 0; renderPage(); };
+  $("all-mailboxes").onchange = event => {
+    $("mailbox-options").querySelectorAll("input").forEach(i => i.checked = event.target.checked);
+    changeSelection();
+  };
+}
+
+function accountQuery() {
+  const value = $("account-filter").value;
+  return value ? "?account=" + encodeURIComponent(value) : "";
+}
+
+function progressByAccount(job) {
+  const area = $("mailbox-progress");
+  area.replaceChildren();
+  if (job.kind !== "sort" || !job.message) return;
+  const counts = JSON.parse(job.message);
+  for (const a of accounts) {
+    if (!counts[a.key]) continue;
+    const [done, total] = counts[a.key];
+    const bar = document.createElement("progress");
+    bar.max = total || 1;
+    bar.value = done;
+    area.append(boxName(a) + " · " + done + "/" + total, bar);
+  }
+}
+
 // Review of the proposals / Revue des propositions
 
 let proposals = [];
@@ -499,11 +720,12 @@ let savedScan = null;
 const pageSize = 50;
 
 function updateSelection() {
-  const selected = proposals.filter(p => p.selected);
+  const selected = filteredProposals().filter(p => p.selected);
   $("review-count").textContent = t("review.count", {
-    count: proposals.length, selected: selected.length,
+    count: filteredProposals().length, selected: selected.length,
     archived: selected.filter(p => p.archive).length,
   });
+  $("mailboxes").disabled = busy || correcting;
   $("apply").disabled = busy || correcting || !selected.length;
   if (busy) $("saved-scan").hidden = true;
 }
@@ -538,7 +760,7 @@ function proposalRow(p) {
     renderPage();
     try {
       const data = await api(`/api/proposals/${encodeURIComponent(p.id)}/correct`, {
-        json: { category_id: id },
+        json: { category_id: id, account: p.account },
       });
       Object.assign(p, data.proposal, { archive: data.proposal.archivable });
     } catch (error) {
@@ -552,7 +774,7 @@ function proposalRow(p) {
   choice.append(select);
   row.append(
     checkCell(t("review.select") + " · " + p.subject, p.selected, false, value => p.selected = value),
-    cell(p.sender), cell(p.subject), choice,
+    accountCell(p.address), cell(p.sender), cell(p.subject), choice,
     checkCell(t("review.archiveCol") + " · " + p.subject, p.archive, !p.can_archive, value => {
       p.archive = value;
       if (value) p.selected = true;
@@ -563,60 +785,80 @@ function proposalRow(p) {
 }
 
 function renderPage() {
-  const pages = Math.ceil(proposals.length / pageSize);
+  const filtered = filteredProposals();
+  const pages = Math.ceil(filtered.length / pageSize);
   page = Math.max(0, Math.min(page, pages - 1));
   $("previous").parentElement.hidden = pages <= 1;
   $("previous").disabled = page === 0;
   $("next").disabled = page + 1 >= pages;
   $("page").textContent = `${page + 1} / ${pages}`;
-  const visible = proposals.slice(page * pageSize, (page + 1) * pageSize);
+  const visible = filtered.slice(page * pageSize, (page + 1) * pageSize);
   $("proposal-rows").replaceChildren(...visible.map(proposalRow));
   $("review").hidden = !proposals.length;
   updateSelection();
 }
 
+let reviewRequest = 0;
 async function loadProposals(reset = false, append = false) {
   if (!appState?.config.valid) return;
+  const request = ++reviewRequest;
   try {
-    const path = append ? "/api/proposals?offset=" + proposals.length : "/api/proposals";
-    const data = await api(path);
-    if (append && !data.proposals.length) return;
-    const previous = new Map(reset || append ? [] : proposals.map(p => [p.id, p]));
-    categories = data.categories;
-    const items = data.proposals.map(p => {
-      const old = previous.get(p.id);
-      p.selected = old?.selected ?? true;
-      p.archive = p.can_archive && (old?.category_id === p.category_id &&
-        old.archivable === p.archivable ? old.archive : p.archivable);
-      return p;
-    });
-    if (append) proposals = proposals.concat(items);
-    else proposals = items;
+    const groups = await Promise.all(selectedBoxes().map(async a => {
+      const offset = append ? proposals.filter(p => p.account === a.key).length : 0;
+      const data = await api("/api/proposals?account=" + a.key + "&offset=" + offset);
+      return { a, data };
+    }));
+    if (request !== reviewRequest) return;
+    const previous = new Map(reset || append ? [] : proposals.map(p => [p.account + ":" + p.id, p]));
+    const items = [];
+    for (const {a, data} of groups) {
+      categories = data.categories;
+      for (const p of data.proposals) {
+        const old = previous.get(a.key + ":" + p.id);
+        p.account = a.key;
+        p.address = a.address;
+        p.selected = old?.selected ?? true;
+        p.archive = p.can_archive && (old?.category_id === p.category_id &&
+          old.archivable === p.archivable ? old.archive : p.archivable);
+        items.push(p);
+      }
+    }
+    proposals = append ? proposals.concat(items) : items;
     renderPage();
-  } catch (error) {
-    handleError(error);
-  }
+  } catch (error) { handleError(error); }
 }
 
+let scanRequest = 0;
 async function refreshScan() {
+  const request = ++scanRequest;
+  savedScan = null;
+  $("saved-scan").hidden = true;
+  if (!chosen.size) return;
   try {
-    savedScan = (await api("/api/scan")).scan;
-    $("saved-scan").hidden = !savedScan || busy || appState?.job?.state === "running";
-    if (!savedScan) return;
-    const paused = !savedScan.listed || savedScan.done < savedScan.total;
-    $("resume").hidden = !paused;
-    $("restore").hidden = !savedScan.ready;
-    const key = !savedScan.listed ? "scan.inventory" : paused ? "scan.paused" : "scan.finished";
-    $("scan-info").textContent = t(key, savedScan);
-  } catch (error) {
-    handleError(error);
-  }
+    const query = new URLSearchParams();
+    keys().forEach(key => query.append("account", key));
+    const { scans } = await api("/api/scan?" + query);
+    if (request !== scanRequest || !Object.keys(scans).length) return;
+    savedScan = scans;
+    $("saved-scan").hidden = busy || appState?.job?.state === "running";
+    const list = Object.values(scans);
+    $("resume").hidden = !list.some(s => !s.listed || s.done < s.total);
+    $("restore").hidden = !list.some(s => s.ready);
+    $("scan-info").replaceChildren(...selectedBoxes().filter(a => scans[a.key]).map(a => {
+      const item = scans[a.key];
+      const key = !item.listed ? "scan.inventory" : item.done < item.total ? "scan.paused" : "scan.finished";
+      const line = document.createElement("div");
+      line.textContent = boxName(a) + " · " + t(key, item);
+      return line;
+    }));
+  } catch (error) { handleError(error); }
 }
 
 async function onSort(resume = false) {
   const scope = $("scope").value;
   if (!resume && scope === "limited" && !$("limit").reportValidity()) return;
-  if (!resume && (savedScan || proposals.length) && !confirm(t("scan.replace"))) return;
+  if (!resume && (savedScan || proposals.length) &&
+      !confirm(t("scan.replace") + "\n" + selectedBoxes().map(boxName).join("\n"))) return;
   $("result").hidden = true;
   $("saved-scan").hidden = true;
   if (!resume) {
@@ -624,7 +866,10 @@ async function onSort(resume = false) {
     page = 0;
     renderPage();
   }
-  const job = await startJob("/api/sort", resume ? { resume } : {
+  const accounts = resume ? Object.keys(savedScan || {}) : keys();
+  if (!accounts.length) return;
+  const job = await startJob("/api/sort", resume ? { resume, accounts } : {
+    accounts,
     scope, limit: scope === "limited" ? Number($("limit").value) : null,
     unread_only: $("unread-only").checked, fresh: $("fresh").checked,
   });
@@ -633,11 +878,24 @@ async function onSort(resume = false) {
 }
 
 async function onApply() {
-  const selected = proposals.filter(p => p.selected);
-  const ids = selected.map(p => p.id);
-  const archive_ids = selected.filter(p => p.archive).map(p => p.id);
-  if (!ids.length || !confirm(t("apply.confirm", { count: ids.length, archived: archive_ids.length }))) return;
-  await afterJob(await startJob("/api/apply", { ids, archive_ids, simulate: false }));
+  const batches = {};
+  const selected = filteredProposals().filter(p => p.selected);
+  for (const p of selected) {
+    const batch = batches[p.account] ??= { ids: [], archive_ids: [], address: p.address };
+    batch.ids.push(p.id);
+    if (p.archive) batch.archive_ids.push(p.id);
+  }
+  const lines = selectedBoxes().filter(a => batches[a.key]).map(a => {
+    const group = batches[a.key];
+    return boxName(a) + " · " + t("accounts.counts", {
+      count: group.ids.length, archived: group.archive_ids.length,
+    });
+  });
+  const summary = t("apply.confirm", {
+    count: selected.length, archived: selected.filter(p => p.archive).length,
+  });
+  if (!selected.length || !confirm(summary + "\n\n" + lines.join("\n"))) return;
+  await afterJob(await startJob("/api/apply", { batches, simulate: false }));
 }
 
 function wireReview() {
@@ -646,7 +904,7 @@ function wireReview() {
   $("resume").onclick = () => { selectTab("sort"); onSort(true); };
   $("restore").onclick = async () => {
     try {
-      await api("/api/scan/restore", { json: {} });
+      await api("/api/scan/restore", { json: { accounts: Object.keys(savedScan) } });
       await refreshScan();
       selectTab("sort");
       await loadProposals();
@@ -654,9 +912,10 @@ function wireReview() {
     } catch (error) { handleError(error); }
   };
   $("discard").onclick = async () => {
-    if (!confirm(t("scan.confirmDiscard"))) return;
+    if (!savedScan || !confirm(t("scan.confirmDiscard") + "\n" +
+        selectedBoxes().filter(a => savedScan[a.key]).map(boxName).join("\n"))) return;
     try {
-      await api("/api/scan/discard", { json: {} });
+      await api("/api/scan/discard", { json: { accounts: Object.keys(savedScan) } });
       await loadProposals(true);
       await refreshScan();
     } catch (error) { handleError(error); }
@@ -665,7 +924,7 @@ function wireReview() {
   $("next").onclick = () => { page++; renderPage(); };
   for (const id of ["select-all", "select-none", "archive-selected", "archive-none"]) {
     $(id).onclick = () => {
-      for (const p of proposals) {
+      for (const p of filteredProposals()) {
         if (id.startsWith("select")) p.selected = id === "select-all";
         else if (p.selected && p.can_archive) p.archive = id === "archive-selected";
       }
@@ -676,9 +935,10 @@ function wireReview() {
 
 async function onMarkRead() {
   const simulate = $("mr-simulate").checked;
-  if (!simulate && !confirm(t("markread.confirm"))) return;
+  const account = $("read-account").value;
+  if (!account || (!simulate && !confirm($("read-account").selectedOptions[0].text + "\n" + t("markread.confirm")))) return;
   $("result").hidden = true;
-  await afterJob(await startJob("/api/mark-read", { simulate }));
+  await afterJob(await startJob("/api/mark-read", { simulate, account }));
 }
 
 // History / Historique
@@ -691,7 +951,7 @@ async function undoRun(id) {
 function historyRow(run) {
   const row = document.createElement("tr");
   row.append(
-    cell(`#${run.id}`),
+    cell(`#${run.id}`), accountCell(run.account),
     cell(new Date(run.started_at).toLocaleString(lang)),
     cell(t(`mode.${run.mode}`)),
     cell(run.simulate ? t("history.simulation") : t("history.real")),
@@ -703,7 +963,10 @@ function historyRow(run) {
   const actions = document.createElement("td");
   actions.append(button(t("history.details"), () => showDetails(run.id)));
   if (!run.simulate && run.applied > 0) {
-    actions.append(button(t("history.undo"), () => undoRun(run.id), "small needs-idle"));
+    const connected = accounts.some(a => a.address === run.account);
+    actions.append(connected
+      ? button(t("history.undo"), () => undoRun(run.id), "small needs-idle")
+      : button(t("status.reconnect"), () => selectTab("accounts"), "small needs-idle"));
   }
   row.append(actions);
   return row;
@@ -712,7 +975,7 @@ function historyRow(run) {
 async function loadHistory() {
   let data;
   try {
-    data = await api("/api/history");
+    data = await api("/api/history" + accountQuery());
   } catch (error) {
     handleError(error);
     return;
@@ -820,7 +1083,7 @@ function drawActivity() {
 
 async function loadDashboard() {
   try {
-    summary = await api("/api/dashboard");
+    summary = await api("/api/dashboard" + accountQuery());
     $("sorted").textContent = summary.sorted.toLocaleString(lang);
     $("archived").textContent = summary.archived.toLocaleString(lang);
     drawActivity();
@@ -830,7 +1093,7 @@ async function loadDashboard() {
       const row = document.createElement("tr");
       const status = cell(t(`runstatus.${run.status}`));
       if (run.status === "FINISHED") status.className = "finished";
-      row.append(cell(new Date(run.started_at).toLocaleString(lang, {
+      row.append(accountCell(run.account), cell(new Date(run.started_at).toLocaleString(lang, {
         dateStyle: "medium", timeStyle: "short",
       })), cell(t(`mode.${run.mode}`)), cell(run.emails.toLocaleString(lang)), status);
       return row;
@@ -948,6 +1211,7 @@ async function loadPreferences() {
 
 function selectTab(name) {
   activeTab = name;
+  $("filter-row").hidden = !["history", "home"].includes(name);
   document.querySelectorAll(".tab").forEach(tab => {
     const selected = tab.dataset.tab === name;
     tab.classList.toggle("active", selected);
@@ -974,6 +1238,7 @@ function wire() {
   $("lang").addEventListener("change", async (event) => {
     await loadLanguage(event.target.value);
     localStorage.setItem("language", lang);
+    renderAccounts();
     await loadPreferences();
     await refreshScan();
     if (activeTab === "home") await loadDashboard();
@@ -986,6 +1251,7 @@ function wire() {
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => selectTab(tab.dataset.tab));
   });
+  wireAccounts();
   wireReview();
   wireCategories();
   wireSetup();
@@ -994,7 +1260,7 @@ function wire() {
   $("undo-last").addEventListener("click", () => undoRun(lastRunId));
   $("purge").addEventListener("click", purgeHistory);
   $("cancel").addEventListener("click", () => api("/api/job/cancel", { json: {} }).catch(handleError));
-  $("reconnect").addEventListener("click", connectGmail);
+  $("reconnect").addEventListener("click", () => selectTab("accounts"));
   $("setup-create").addEventListener("click", async () => {
     $("setup-create").disabled = true;
     try { await createConfig(); }

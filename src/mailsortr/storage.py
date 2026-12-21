@@ -233,34 +233,34 @@ class Storage:
             row = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return dict(row) if row else None
 
-    def dashboard(self) -> dict:
+    def dashboard(self, account=None) -> dict:
         """Local activity across all runs. / Activité locale de tout l'historique."""
         with self._connect() as db:
             totals = db.execute("""
-                SELECT COUNT(DISTINCT CASE WHEN action_type='LABEL' THEN gmail_id END),
-                       COUNT(DISTINCT CASE WHEN action_type='ARCHIVE' THEN gmail_id END)
+                SELECT COUNT(DISTINCT CASE WHEN action_type='LABEL' THEN actions.account || char(0) || gmail_id END),
+                       COUNT(DISTINCT CASE WHEN action_type='ARCHIVE' THEN actions.account || char(0) || gmail_id END)
                 FROM actions JOIN runs ON runs.id = actions.run_id
-                WHERE actions.status='DONE' AND runs.simulate=0
-            """).fetchone()
+                WHERE (? IS NULL OR runs.account=?) AND actions.status='DONE' AND runs.simulate=0
+            """, (account, account)).fetchone()
             days = db.execute("""
-                SELECT date(created_at, 'localtime') AS day, COUNT(DISTINCT gmail_id) AS n
+                SELECT date(created_at, 'localtime') AS day, COUNT(DISTINCT actions.account || char(0) || gmail_id) AS n
                 FROM actions JOIN runs ON runs.id = actions.run_id
-                WHERE actions.status='DONE' AND runs.simulate=0 AND action_type='LABEL'
+                WHERE (? IS NULL OR runs.account=?) AND actions.status='DONE' AND runs.simulate=0 AND action_type='LABEL'
                   AND date(created_at, 'localtime') >= date('now', 'localtime', '-29 days')
                 GROUP BY day
-            """).fetchall()
+            """, (account, account)).fetchall()
             recent = db.execute("""
-                SELECT r.started_at, r.mode, r.status, COUNT(DISTINCT a.gmail_id) AS emails
+                SELECT r.account, r.started_at, r.mode, r.status, COUNT(DISTINCT a.gmail_id) AS emails
                 FROM runs r LEFT JOIN actions a ON a.run_id=r.id AND a.status='DONE'
-                WHERE r.simulate=0 GROUP BY r.id ORDER BY r.id DESC LIMIT 3
-            """).fetchall()
+                WHERE (? IS NULL OR r.account=?) AND r.simulate=0 GROUP BY r.id ORDER BY r.id DESC LIMIT 3
+            """, (account, account)).fetchall()
         return {
             "sorted": totals[0], "archived": totals[1],
             "daily": {row["day"]: row["n"] for row in days},
             "recent": [dict(row) for row in recent],
         }
 
-    def list_runs(self, limit: int = 50) -> list[dict]:
+    def list_runs(self, limit: int = 50, account=None) -> list[dict]:
         """Latest runs first, with counters for the history screen.
         Passages les plus récents d'abord, avec des compteurs pour l'écran d'historique.
         """
@@ -274,9 +274,9 @@ class Storage:
                      AND a.status = 'UNDONE') AS undone,
                   (SELECT COUNT(*) FROM actions a WHERE a.run_id = r.id
                      AND a.status = 'FAILED') AS failed
-                FROM runs r ORDER BY r.id DESC LIMIT ?
+                FROM runs r WHERE (? IS NULL OR r.account=?) ORDER BY r.id DESC LIMIT ?
                 """,
-                (limit,),
+                (account, account, limit),
             ).fetchall()
         return [dict(row) for row in rows]
 
