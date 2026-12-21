@@ -178,6 +178,14 @@ def _error(code: str, message: str, status: int):
     return jsonify(error={"code": code, "message": message}), status
 
 
+def _guide_image(lang, number):
+    for folder in dict.fromkeys((lang, "en")):
+        path = f"guide/{folder}/{number:02}.png"
+        if (STATIC_DIR / path).is_file():
+            return f"/static/{path}"
+    return None
+
+
 def _body() -> dict:
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
@@ -348,11 +356,8 @@ def create_app(state: AppState | None = None) -> Flask:
                 "secret_imported": gmail.client_secret_path().exists(),
                 "connected": bool(accounts),
                 "accounts": accounts,
-                "guide": {lang: [
-                    f"/static/guide/{lang}/{n:02}.png"
-                    if (STATIC_DIR / "guide" / lang / f"{n:02}.png").is_file() else None
-                    for n in range(1, 8)
-                ] for lang in ("fr", "en")},
+                "guide": {lang: [_guide_image(lang, n) for n in range(1, 9)]
+                          for lang in ("fr", "en")},
                 "token_age_days": None if age is None else round(age, 1),
                 "token_warning": age is not None and age >= gmail.TOKEN_WARN_DAYS,
             },
@@ -438,7 +443,12 @@ def create_app(state: AppState | None = None) -> Flask:
             account_info(expected)
 
         def work(ctx):
-            address = gmail.authorize(open_browser=True, expected=expected)
+            try:
+                address = gmail.authorize(open_browser=True, expected=expected, cancelled=ctx.cancelled)
+            except gmail.LoginCancelled:
+                return {"cancelled": True}
+            except gmail.LoginTimeout:
+                return {"cancelled": True, "timeout": True}
             for item in gmail.accounts():
                 if item["address"] == address and item["key"] in mailboxes:
                     mailboxes[item["key"]].reset_provider()
@@ -697,6 +707,9 @@ def create_app(state: AppState | None = None) -> Flask:
 
     @app.post("/api/job/cancel")
     def cancel_job():
-        return jsonify(cancelled=state.jobs.cancel())
+        job_id = _body().get("id")
+        if job_id is not None and type(job_id) is not int:
+            raise ValueError("Invalid job id.")
+        return jsonify(cancelled=state.jobs.cancel(job_id))
 
     return app

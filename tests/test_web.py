@@ -94,6 +94,22 @@ def test_unexpected_host_is_rejected(api):
     assert response.status_code == 403
 
 
+def test_guide_uses_english_image_when_translation_is_missing(api, tmp_path, monkeypatch):
+    from mailsortr.web import app
+
+    guide = api.get("/api/state").get_json()["gmail"]["guide"]
+    assert guide["en"][0] == "/static/guide/en/01.png"
+    assert api.get(guide["en"][0]).data.startswith(b"\x89PNG")
+
+    monkeypatch.setattr(app, "STATIC_DIR", tmp_path)
+    for lang in ("en", "fr"):
+        folder = tmp_path / "guide" / lang
+        folder.mkdir(parents=True)
+        (folder / "01.png").touch()
+        assert app._guide_image("fr", 1) == f"/static/guide/{lang}/01.png"
+    assert app._guide_image("fr", 2) is None
+
+
 def test_state_describes_the_setup(api):
     data = api.get("/api/state").get_json()
     assert data["config"] == {"exists": True, "valid": True, "error": None}
@@ -450,7 +466,8 @@ def test_add_reconnect_and_remove_two_accounts(api, monkeypatch):
     gmail.client_secret_path().touch()
     addresses = iter(["personal@example.com", "work@example.com", "work@example.com"])
     credentials = SimpleNamespace(to_json=lambda: "{}")
-    flow = SimpleNamespace(run_local_server=lambda **kwargs: credentials)
+    flow = SimpleNamespace()
+    monkeypatch.setattr(gmail, "_browser_login", lambda flow, cancelled: credentials)
     monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_secrets_file", lambda *args: flow)
     monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: object())
     monkeypatch.setattr(gmail, "_fetch_address", lambda service: next(addresses))
@@ -467,3 +484,100 @@ def test_add_reconnect_and_remove_two_accounts(api, monkeypatch):
     api.post("/api/gmail/disconnect", {"account": first["key"]})
     assert gmail.accounts() == [second]
     assert api.get("/api/state").get_json()["gmail"]["connected"]
+
+
+@pytest.fixture
+def local_login(api, monkeypatch):
+    from types import SimpleNamespace
+
+    gmail.data_dir().mkdir(parents=True)
+    gmail.client_secret_path().touch()
+    opened = threading.Event()
+    flow = SimpleNamespace(authorization_url=lambda **kwargs: ("https://example.invalid", "demo"))
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_secrets_file", lambda *args: flow)
+    monkeypatch.setattr(gmail.webbrowser, "open", lambda *args, **kwargs: opened.set() or True)
+    return flow, opened
+
+
+def test_cancel_signin_and_start_another_job(api, local_login):
+    import socket
+
+    flow, opened = local_login
+    job_id = api.post("/api/gmail/authorize").get_json()["job"]
+    assert opened.wait(3)
+    assert not api.post("/api/job/cancel", {"id": job_id - 1}).get_json()["cancelled"]
+    assert api.post("/api/job/cancel", {"id": job_id}).get_json()["cancelled"]
+    api.state.jobs.wait(2)
+    assert api.state.jobs.snapshot()["state"] == "cancelled"
+    port = gmail.urlsplit(flow.redirect_uri).port
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        assert sock.connect_ex(("127.0.0.1", port)) != 0
+    assert not gmail.token_path().exists()
+    assert sort_all(api)["state"] == "done"
+
+
+def test_login_timeout(api, local_login, monkeypatch):
+    monkeypatch.setattr(gmail, "LOGIN_TIMEOUT", 0.05)
+    api.post("/api/gmail/authorize")
+    result = api.job()
+    assert result["state"] == "cancelled" and result["result"]["timeout"]
+    assert not gmail.token_path().exists()
+
+
+def test_login_checks_state_and_handles_denial(api, local_login):
+    import http.client
+
+    flow, opened = local_login
+    api.post("/api/gmail/authorize")
+    assert opened.wait(3)
+    for state, status in [("other", 400), ("demo", 200)]:
+        client = http.client.HTTPConnection("127.0.0.1", gmail.urlsplit(flow.redirect_uri).port, timeout=2)
+        client.request("GET", f"/?state={state}&error=access_denied")
+        response = client.getresponse()
+        assert response.status == status
+        response.read()
+        client.close()
+    assert api.job()["state"] == "cancelled"
+    assert not gmail.token_path().exists()
+
+
+def test_partial_apply_can_be_undone(api):
+    sort_all(api)
+    add = api.provider.add_label
+
+    def stop_after_label(mid, label):
+        add(mid, label)
+        api.state.jobs.cancel()
+
+    api.provider.add_label = stop_after_label
+    api.post("/api/apply", {"simulate": False})
+    job = api.job()
+    assert job["state"] == "cancelled" and job["result"]["labeled"] == 1
+    assert api.state.proposal_count() == 3
+    api.post("/api/undo", {"run_id": job["result"]["run_id"]})
+    assert api.job()["result"]["undone"] == 1
+    assert not any(api.provider.labels.values())
+
+
+def test_local_login_success(api, local_login, monkeypatch):
+    import http.client
+    from types import SimpleNamespace
+
+    flow, opened = local_login
+    calls = []
+    flow.fetch_token = lambda **kwargs: calls.append(kwargs)
+    flow.credentials = SimpleNamespace(to_json=lambda: "{}")
+    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: object())
+    monkeypatch.setattr(gmail, "_fetch_address", lambda service: "demo@example.com")
+    api.post("/api/gmail/authorize")
+    assert opened.wait(3)
+    client = http.client.HTTPConnection("127.0.0.1", gmail.urlsplit(flow.redirect_uri).port, timeout=2)
+    client.request("GET", "/?state=demo&code=example")
+    response = client.getresponse()
+    assert response.status == 200
+    response.read()
+    client.close()
+    assert api.job()["state"] == "done"
+    assert calls[0]["code"] == "example" and flow.autogenerate_code_verifier
+    assert gmail.accounts()[0]["address"] == "demo@example.com"

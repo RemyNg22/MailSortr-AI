@@ -136,12 +136,13 @@ class JobManager:
         with self._lock:
             return self._job is not None and self._job.state == RUNNING
 
-    def cancel(self) -> bool:
+    def cancel(self, job_id: int | None = None) -> bool:
         """Asks the running job to stop after the current item.
         Demande à la tâche en cours de s'arrêter après l'élément en cours.
         """
         with self._lock:
-            if self._job is not None and self._job.state == RUNNING:
+            if (self._job is not None and self._job.state == RUNNING
+                    and (job_id is None or self._job.id == job_id)):
                 self._job.cancel_event.set()
                 return True
             return False

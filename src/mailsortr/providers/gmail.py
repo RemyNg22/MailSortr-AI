@@ -13,6 +13,11 @@ import json
 import os
 import re
 import shutil
+import socket
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -154,7 +159,79 @@ def _save_token(credentials: Credentials, key="main") -> None:
     os.replace(temp, path)  # atomic: no half-written token / atomique : jamais de jeton à moitié écrit
 
 
-def authorize(open_browser: bool = True, expected=None) -> str:
+LOGIN_TIMEOUT = 300
+
+
+class LoginTimeout(AuthError):
+    pass
+
+
+class LoginCancelled(Exception):
+    pass
+
+
+def _browser_login(flow, cancelled):
+    """Interruptible local callback. / Retour OAuth local interruptible."""
+    deadline = time.monotonic() + LOGIN_TIMEOUT
+    response = None
+
+    class Callback(BaseHTTPRequestHandler):
+        timeout = 1
+
+        def log_message(self, *args):
+            pass  # The URL is private. / L’URL est confidentielle.
+
+        def do_GET(self):
+            nonlocal response
+            url = urlsplit(self.path)
+            params = parse_qs(url.query)
+            if (self.headers.get("Host") != host or url.path != "/"
+                    or params.get("state") != [state]
+                    or not (params.get("code") or params.get("error"))):
+                self.send_error(400)
+                return
+            response = params
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write("Return to MailSortr. / Revenez dans MailSortr.".encode())
+
+    with HTTPServer(("127.0.0.1", 0), Callback, bind_and_activate=False) as server:
+        server.allow_reuse_address = False
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        server.server_bind()
+        server.server_activate()
+        host = f"127.0.0.1:{server.server_port}"
+        flow.redirect_uri = f"http://{host}/"
+        flow.autogenerate_code_verifier = True
+        url, state = flow.authorization_url(prompt="select_account consent")
+        if cancelled():
+            raise LoginCancelled()
+        if not webbrowser.open(url, new=1):
+            raise AuthError("Could not open the browser.")
+        while response is None:
+            if cancelled():
+                raise LoginCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LoginTimeout()
+            server.timeout = min(0.2, remaining)
+            server.handle_request()
+
+    if cancelled() or response.get("error") == ["access_denied"]:
+        raise LoginCancelled()
+    if "error" in response:
+        raise AuthError("Google rejected the request.")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LoginTimeout()
+    flow.fetch_token(code=response["code"][0], timeout=min(20, remaining))
+    return flow.credentials
+
+
+def authorize(open_browser: bool = True, expected=None, cancelled=None) -> str:
     """Runs the Google sign-in in the browser and stores the token. Returns the address.
     Lance la connexion Google dans le navigateur et stocke le jeton. Retourne l'adresse.
     """
@@ -164,17 +241,26 @@ def authorize(open_browser: bool = True, expected=None) -> str:
 
     flow = InstalledAppFlow.from_client_secrets_file(str(secret), SCOPES)
     try:
-        credentials = flow.run_local_server(
-            host="localhost",
-            port=0,  # any free port / n'importe quel port libre
-            open_browser=open_browser,
-            prompt="select_account consent",
-            authorization_prompt_message="Open this link in your browser:\n{url}\n",
-            success_message="MailSortr AI is connected. You can close this tab.",
-        )
+        if cancelled is not None:
+            credentials = _browser_login(flow, cancelled)
+        else:
+            credentials = flow.run_local_server(
+                host="localhost",
+                port=0,  # any free port / n'importe quel port libre
+                open_browser=open_browser,
+                prompt="select_account consent",
+                authorization_prompt_message="Open this link in your browser:\n{url}\n",
+                success_message="MailSortr AI is connected. You can close this tab.",
+            )
+    except (LoginCancelled, LoginTimeout):
+        raise
     except Exception as error:  # the OAuth libraries raise many different errors
-        raise AuthError(f"Google authorization failed: {error}") from error
+        if cancelled and cancelled():
+            raise LoginCancelled() from None
+        raise AuthError("Google authorization failed.") from None
 
+    if cancelled and cancelled():
+        raise LoginCancelled()
     address = _fetch_address(build("gmail", "v1", credentials=credentials, cache_discovery=False))
     known = accounts()
     match = next((a for a in known if a["address"] == address), None)
@@ -189,6 +275,8 @@ def authorize(open_browser: bool = True, expected=None) -> str:
         key = hashlib.sha256(address.encode()).hexdigest() if token_path().exists() else "main"
     if any(item["key"] == key and item["address"] != address for item in known):
         raise AuthError("Disconnect the unidentified account before adding it again.")
+    if cancelled and cancelled():
+        raise LoginCancelled()
     previous = profile(key)
     if not previous or previous["address"] != address:
         save_profile(key, address, "", COLORS[len(known) % len(COLORS)])

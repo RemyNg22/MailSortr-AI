@@ -218,6 +218,7 @@ body.guided { margin: 0; }
 
 #gmail-guide { width: min(680px, 94vw); overflow-wrap: anywhere; }
 #gmail-guide ol { list-style: none; padding: 0; }
+#gmail-guide li span { white-space: pre-line; }
 #gmail-guide li > :first-child { display: block; font-size: 1.2rem; margin-bottom: 8px; }
 #guide-image { border: 0; padding: 0; cursor: zoom-in; }
 #guide-shot { width: 100%; }
@@ -234,3 +235,18 @@ body.guided { margin: 0; }
 .mailbox.purple { --dot: #9867ce; }
 .guided #filter-row { display: none; }
 #mailbox-progress progress { display: block; height: 5px; }
+
+#guide-choice button {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  padding: 18px 4px;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+#guide-choice button:hover strong { color: var(--accent); }
+#guide-choice strong { font-size: 1.12rem; }
+#guide-content .row { flex-wrap: wrap; }

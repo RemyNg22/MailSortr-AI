@@ -120,6 +120,22 @@ function formatDuration(seconds) {
   return seconds < 90 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.round(seconds / 60)} min`;
 }
 
+let stoppingJob = null;
+
+async function cancelJob() {
+  const id = progressStart.id;
+  stoppingJob = id;
+  $("cancel").disabled = true;
+  $("cancel").textContent = t("progress.stopping");
+  try {
+    const result = await api("/api/job/cancel", { json: { id } });
+    if (!result.cancelled && stoppingJob === id) stoppingJob = null;
+  } catch (error) {
+    if (stoppingJob === id) stoppingJob = null;
+    handleError(error);
+  }
+}
+
 function updateProgress(job) {
   $("progress").hidden = false;
   if (progressStart.id !== job.id) progressStart = { id: job.id, time: Date.now(), initial: job.done };
@@ -146,9 +162,13 @@ function updateProgress(job) {
   }
   progressByAccount(job);
   $("progress-text").textContent = text;
-  $("cancel").disabled = job.cancel_requested;
-  $("cancel").textContent = t(job.kind === "sort" ? "scan.pause" : "progress.cancel");
-  $("progress-hint").textContent = t(job.kind === "sort" ? "scan.hint" : "progress.keepOpen");
+  const stopping = job.cancel_requested || stoppingJob === job.id;
+  $("cancel").disabled = stopping;
+  $("cancel").textContent = stopping ? t("progress.stopping")
+    : job.kind === "sort" ? t("scan.pause")
+    : job.kind === "authorize" ? t("progress.cancel") : t("progress.stop");
+  $("progress-hint").textContent = job.kind === "authorize" ? t("login.hint")
+    : job.kind === "sort" ? t("scan.hint") : t("progress.keepOpen");
 }
 
 // Follows the running job until it ends. / Suit la tâche en cours jusqu'à sa fin.
@@ -200,7 +220,11 @@ async function afterJob(job) {
   if (job.state === "failed") {
     showBanner(errorText({ code: job.error_code, message: job.error }));
   } else if (job.state === "cancelled") {
-    showBanner(t(job.kind === "sort" ? "scan.stopped" : "job.cancelled"), "info");
+    const message = {
+      sort: t("scan.stopped"), authorize: job.result?.timeout ? t("login.timeout") : t("login.cancelled"),
+      pull: t("pull.stopped"), undo: t("undo.stopped"),
+    };
+    showBanner(message[job.kind] || t("job.cancelled"), "info");
   }
 
   const result = job.result || {};
@@ -218,7 +242,8 @@ async function afterJob(job) {
       break;
     case "undo":
       if (job.state === "done") showBanner(t("undo.done", result), "info");
-      $("undo-last").hidden = true;
+      $("undo-last").hidden = job.state === "done" && !result.failed;
+      if (lastRunId == null) $("undo-last").hidden = true;
       if (activeTab === "history") await loadHistory();
       break;
     case "authorize":
@@ -238,7 +263,13 @@ function showResult(job) {
   const prefix = job.kind === "apply" ? "result.apply" : "result.markread";
   $("result-text").textContent = result.run_id === null ? t("accounts.applied", result)
     : t(`${prefix}.${result.simulate ? "simulated" : "done"}`, result);
-  lastRunId = result.simulate ? null : result.run_id;
+  const changed = !result.simulate && (result.labeled || result.marked_read);
+  if (job.state === "cancelled") {
+    $("result-text").textContent = !changed ? t("result.unchanged")
+      : job.kind === "mark_read" ? t("result.partialRead", result) : t("result.partialApply", result);
+  }
+  $("result-history").hidden = !changed;
+  lastRunId = changed ? result.run_id : null;
   $("undo-last").hidden = lastRunId === null;
   $("result").hidden = false;
 }
@@ -507,25 +538,52 @@ let accounts = [];
 let chosen = new Set();
 let pendingConnection = null;
 let guideIndex = 0;
+let extraAccount = false;
 let accountVersion = "";
 
-function showGuide(index) {
+function openGuide() {
+  const guide = $("gmail-guide");
+  guide.classList.remove("zoom");
+  $("guide-choice").hidden = false;
+  $("guide-content").hidden = true;
+  if (!guide.open) guide.showModal();
+}
+
+function showGuide(index, extra = extraAccount) {
   const guide = $("gmail-guide");
   const steps = guide.querySelectorAll("li");
+  const total = extra ? 2 : 7;
+  extraAccount = extra;
   guideIndex = index;
   guide.classList.remove("zoom");
-  steps.forEach((step, n) => step.hidden = n !== index);
-  $("guide-step").textContent = t("accounts.step", { n: index + 1, total: steps.length });
+  $("guide-choice").hidden = true;
+  $("guide-content").hidden = false;
+  steps.forEach((step, n) => step.hidden = n !== (extra ? 7 + index : index));
+  $("guide-step").textContent = t("accounts.step", { n: index + 1, total });
+  $("guide-progress").max = total;
   $("guide-progress").value = index + 1;
-  $("guide-prev").disabled = index === 0;
-  $("guide-next").textContent = index === steps.length - 1 ? t("accounts.close") : t("review.next");
-  const shot = appState?.gmail.guide?.[lang]?.[index];
+  $("guide-prev").textContent = index ? t("review.previous") : t("guide.paths");
+  $("guide-next").textContent = index < total - 1 ? t("review.next")
+    : !appState.gmail.secret_imported ? t("guide.import")
+    : extra ? t("setup.gmail.connect") : t("accounts.close");
+  const imageIndex = extra ? [3, 7][index] : index;
+  const shot = appState.gmail.guide?.[lang]?.[imageIndex];
   $("guide-image").hidden = !shot;
   if (shot) {
     $("guide-shot").src = shot;
-    $("guide-shot").alt = steps[index].textContent.trim();
+    $("guide-shot").alt = steps[extra ? 7 + index : index].textContent.trim();
   }
-  if (!guide.open) guide.showModal();
+  guide.scrollTop = 0;
+}
+
+function advanceGuide() {
+  if (guideIndex < (extraAccount ? 1 : 6)) {
+    showGuide(guideIndex + 1);
+    return;
+  }
+  $("gmail-guide").close();
+  if (!appState.gmail.secret_imported) goToStep(3);
+  else if (extraAccount) beginConnection();
 }
 
 function boxName(a) {
@@ -676,10 +734,12 @@ function renderAccounts() {
 }
 
 function wireAccounts() {
-  $("open-guide").onclick = $("setup-guide").onclick = () => showGuide(0);
+  $("open-guide").onclick = $("setup-guide").onclick = openGuide;
+  $("guide-first").onclick = () => showGuide(0, false);
+  $("guide-extra").onclick = () => showGuide(0, true);
   $("guide-close").onclick = () => $("gmail-guide").close();
-  $("guide-prev").onclick = () => showGuide(guideIndex - 1);
-  $("guide-next").onclick = () => guideIndex === 6 ? $("gmail-guide").close() : showGuide(guideIndex + 1);
+  $("guide-prev").onclick = () => guideIndex ? showGuide(guideIndex - 1) : openGuide();
+  $("guide-next").onclick = advanceGuide;
   $("guide-image").onclick = () => $("gmail-guide").classList.toggle("zoom");
   $("add-account").onclick = () => beginConnection();
   $("account-filter").onchange = () => activeTab === "history" ? loadHistory() : loadDashboard();
@@ -1226,6 +1286,10 @@ function selectTab(name) {
 
 function wire() {
   $("go-sort").addEventListener("click", () => selectTab("sort"));
+  $("result-history").onclick = () => {
+    $("account-filter").value = "";
+    selectTab("history");
+  };
   $("go-history").addEventListener("click", () => selectTab("history"));
   $("period").addEventListener("change", drawActivity);
   new ResizeObserver(drawActivity).observe($("chart"));
@@ -1259,7 +1323,7 @@ function wire() {
   $("markread").addEventListener("click", onMarkRead);
   $("undo-last").addEventListener("click", () => undoRun(lastRunId));
   $("purge").addEventListener("click", purgeHistory);
-  $("cancel").addEventListener("click", () => api("/api/job/cancel", { json: {} }).catch(handleError));
+  $("cancel").addEventListener("click", cancelJob);
   $("reconnect").addEventListener("click", () => selectTab("accounts"));
   $("setup-create").addEventListener("click", async () => {
     $("setup-create").disabled = true;

@@ -75,6 +75,17 @@
       <strong id="guide-title" data-i18n="accounts.guide"></strong>
       <button id="guide-close" data-i18n="accounts.close"></button>
     </div>
+    <div id="guide-choice">
+      <button id="guide-first">
+        <strong data-i18n="guide.first"></strong>
+        <span class="hint" data-i18n="guide.firstHelp"></span>
+      </button>
+      <button id="guide-extra">
+        <strong data-i18n="guide.extra"></strong>
+        <span class="hint" data-i18n="guide.extraHelp"></span>
+      </button>
+    </div>
+    <div id="guide-content" hidden>
     <p id="guide-step" aria-live="polite"></p>
     <progress id="guide-progress" max="7" aria-labelledby="guide-step"></progress>
         <ol>
@@ -91,11 +102,17 @@
           <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer" data-i18n="setup.client"></a>
             <span data-i18n="setup.clientHelp"></span></li>
           <li><strong data-i18n="accounts.json"></strong> <span data-i18n="accounts.jsonHelp"></span></li>
+          <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer" data-i18n="guide.access"></a>
+            <span data-i18n="guide.accessHelp"></span>
+            <p class="hint" data-i18n="guide.restrictions"></p></li>
+          <li><strong data-i18n="guide.google"></strong>
+            <span data-i18n="guide.googleHelp"></span></li>
         </ol>
     <button id="guide-image" hidden><img id="guide-shot" alt=""></button>
     <div class="row between">
       <button id="guide-prev" data-i18n="review.previous"></button>
       <button id="guide-next" data-i18n="review.next"></button>
+    </div>
     </div>
   </dialog>
   <main>
@@ -315,6 +332,7 @@
 
       <div id="result" class="card" hidden>
         <p id="result-text"></p>
+        <button id="result-history" class="link" data-i18n="home.more" hidden></button>
         <button id="undo-last" class="secondary needs-idle" data-i18n="result.undo" hidden></button>
       </div>
 
