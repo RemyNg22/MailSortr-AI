@@ -220,10 +220,34 @@ body.guided { margin: 0; }
 #gmail-guide ol { list-style: none; padding: 0; }
 #gmail-guide li span { white-space: pre-line; }
 #gmail-guide li > :first-child { display: block; font-size: 1.2rem; margin-bottom: 8px; }
-#guide-image { border: 0; padding: 0; cursor: zoom-in; }
-#guide-shot { width: 100%; }
+#guide-image, .guide-details button { border: 0; padding: 0; cursor: zoom-in; }
+.guide-details button + h3 { margin-top: 20px; }
+#gmail-guide img { width: 100%; display: block; }
+.guide-preview { position: relative; width: 100%; }
+.guide-preview span {
+  position: absolute;
+  top: 56%;
+  left: 18%;
+  display: grid;
+  place-items: center;
+  width: clamp(16px, 3vw, 26px);
+  aspect-ratio: 1;
+  font-size: clamp(11px, 2vw, 16px);
+  font-weight: 700;
+  color: white;
+  background: #057669;
+  border: 1px solid white;
+  border-radius: 50%;
+}
+.guide-preview span + span { left: 48%; }
+.guide-preview span:only-of-type { top: 44%; left: 29%; }
+:lang(fr) .guide-preview span { top: 60%; }
+:lang(fr) .guide-preview span + span { left: 58%; }
+:lang(fr) .guide-preview span:only-of-type { top: 47%; left: 32%; }
+.guide-details { margin-top: 20px; }
+.guide-details p { white-space: pre-line; }
 #gmail-guide.zoom { width: 96vw; }
-#gmail-guide.zoom #guide-image { cursor: zoom-out; }
+#gmail-guide.zoom :is(#guide-image, .guide-details button) { cursor: zoom-out; }
 #mailboxes { border: 0; border-block: 1px solid var(--line); padding: 12px 0; margin: 16px 0; min-width: 0; }
 #mailboxes label { display: block; padding: 4px 0; overflow-wrap: anywhere; }
 #account-list form { margin-bottom: 24px; overflow-wrap: anywhere; }

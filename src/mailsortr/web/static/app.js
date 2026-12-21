@@ -567,6 +567,14 @@ function showGuide(index, extra = extraAccount) {
     : !appState.gmail.secret_imported ? t("guide.import")
     : extra ? t("setup.gmail.connect") : t("accounts.close");
   const imageIndex = extra ? [3, 7][index] : index;
+  $("guide-app-info").hidden = extra || index !== 2;
+  $("guide-test-users").hidden = extra || index !== 3;
+  $("guide-client").hidden = extra || index !== 5;
+  $("guide-import").hidden = extra || index !== 6;
+  if (!$("guide-import").hidden) {
+    $("guide-file-shot").src = `/static/guide/${lang}/07b.png`;
+    $("guide-login-shot").src = `/static/guide/${lang}/07c.png`;
+  }
   const shot = appState.gmail.guide?.[lang]?.[imageIndex];
   $("guide-image").hidden = !shot;
   if (shot) {
@@ -740,7 +748,9 @@ function wireAccounts() {
   $("guide-close").onclick = () => $("gmail-guide").close();
   $("guide-prev").onclick = () => guideIndex ? showGuide(guideIndex - 1) : openGuide();
   $("guide-next").onclick = advanceGuide;
-  $("guide-image").onclick = () => $("gmail-guide").classList.toggle("zoom");
+  document.querySelectorAll("#guide-image, .guide-details button").forEach(image => {
+    image.onclick = () => $("gmail-guide").classList.toggle("zoom");
+  });
   $("add-account").onclick = () => beginConnection();
   $("account-filter").onchange = () => activeTab === "history" ? loadHistory() : loadDashboard();
   $("review-filter").onchange = () => { page = 0; renderPage(); };
