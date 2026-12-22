@@ -94,6 +94,9 @@ function hideBanner() {
 
 function handleError(error) {
   showBanner(errorText(error));
+  if (error.code === "project_deleted") {
+    $("banner").append(" ", button(t("oauth.replace"), openReplacement, "small needs-idle"));
+  }
 }
 
 // Buttons and progress / Boutons et progression
@@ -218,7 +221,7 @@ async function startJob(path, body) {
 async function afterJob(job) {
   if (!job) return;
   if (job.state === "failed") {
-    showBanner(errorText({ code: job.error_code, message: job.error }));
+    handleError({ code: job.error_code, message: job.error });
   } else if (job.state === "cancelled") {
     const message = {
       sort: t("scan.stopped"), authorize: job.result?.timeout ? t("login.timeout") : t("login.cancelled"),
@@ -406,6 +409,7 @@ function renderSetup() {
       : s.gmail.secret_imported ? t("setup.authorize") : t("setup.gmail.help");
     $("setup-secret").hidden = s.gmail.secret_imported;
     $("setup-connect").hidden = !s.gmail.secret_imported;
+    $("setup-replace").hidden = !s.gmail.secret_imported;
     $("setup-connect").textContent = t(s.gmail.connected ? "accounts.add" : "setup.gmail.connect");
   }
 }
@@ -488,6 +492,35 @@ function renderModels() {
   $("models-empty").textContent = s.ollama.running ? t("models.empty") : t("setup.ollama.down");
 }
 
+function openReplacement() {
+  $("replace-form").reset();
+  $("replacement-error").textContent = "";
+  $("replace-client").showModal();
+}
+
+async function replaceClient(event) {
+  event.preventDefault();
+  const form = new FormData();
+  form.append("file", $("replacement-file").files[0]);
+  form.append("replace", "true");
+  $("replace-submit").disabled = $("replace-cancel").disabled = true;
+  try {
+    await api("/api/gmail/secret", { method: "POST", form });
+  } catch (error) {
+    $("replacement-error").textContent = errorText(error);
+    return;
+  } finally {
+    $("replace-submit").disabled = $("replace-cancel").disabled = false;
+  }
+  $("replace-client").close();
+  pendingConnection = null;
+  proposals = [];
+  chosen.clear();
+  await refreshState();
+  goToStep(3);
+  showBanner(t("oauth.replaced"), "info");
+}
+
 async function importSecret() {
   const file = $("secret-file").files[0];
   if (!file) {
@@ -565,7 +598,7 @@ function showGuide(index, extra = extraAccount) {
   $("guide-prev").textContent = index ? t("review.previous") : t("guide.paths");
   $("guide-next").textContent = index < total - 1 ? t("review.next")
     : !appState.gmail.secret_imported ? t("guide.import")
-    : extra ? t("setup.gmail.connect") : t("accounts.close");
+    : extra ? t("setup.gmail.connect") : t("oauth.replace");
   const imageIndex = extra ? [3, 7][index] : index;
   $("guide-app-info").hidden = extra || index !== 2;
   $("guide-test-users").hidden = extra || index !== 3;
@@ -593,6 +626,7 @@ function advanceGuide() {
   $("gmail-guide").close();
   if (!appState.gmail.secret_imported) goToStep(3);
   else if (extraAccount) beginConnection();
+  else openReplacement();
 }
 
 function boxName(a) {
@@ -711,6 +745,9 @@ function accountForm(a) {
 }
 
 function renderAccounts() {
+  const imported = appState.gmail.secret_imported;
+  $("client-status").textContent = t(imported ? "oauth.saved" : "oauth.missing");
+  $("manage-client").textContent = t(imported ? "oauth.replace" : "guide.import");
   const next = appState.gmail.accounts || [];
   const version = JSON.stringify([lang, next]);
   if (version !== accountVersion) {
@@ -743,6 +780,14 @@ function renderAccounts() {
 }
 
 function wireAccounts() {
+  $("manage-client").onclick = () => appState.gmail.secret_imported ? openReplacement() : goToStep(3);
+  $("setup-replace").onclick = openReplacement;
+  $("replace-form").onsubmit = replaceClient;
+  $("replace-cancel").onclick = () => $("replace-client").close();
+  $("replace-client").oncancel = event => {
+    if ($("replace-submit").disabled) event.preventDefault();
+  };
+  $("replace-client").onclose = () => $("replace-form").reset();
   $("open-guide").onclick = $("setup-guide").onclick = openGuide;
   $("guide-first").onclick = () => showGuide(0, false);
   $("guide-extra").onclick = () => showGuide(0, true);

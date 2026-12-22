@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
+import tempfile
 import socket
 import time
 import webbrowser
@@ -33,7 +33,7 @@ from googleapiclient.errors import HttpError
 from platformdirs import user_data_path
 
 from mailsortr.config import APP_NAME
-from mailsortr.providers.base import AuthError, MailMessage, MailProvider, ProviderError
+from mailsortr.providers.base import AuthError, MailMessage, MailProvider, ProjectDeletedError, ProviderError
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 BASE_QUERY = "-in:trash -in:spam -in:sent -in:drafts"
@@ -97,12 +97,15 @@ def save_profile(key, address, name, color):
     os.replace(temp, folder / "profile.json")
 
 
+def _account_keys():
+    return ["main"] + sorted(p.name for p in (data_dir() / "accounts").glob("*")
+                             if p.is_dir() and re.fullmatch(r"[a-f0-9]{64}", p.name))
+
+
 def accounts():
     # Keep the original CLI account in place. / Conserver le compte CLI à son emplacement.
-    keys = ["main"] + sorted(p.name for p in (data_dir() / "accounts").glob("*")
-                             if p.is_dir() and re.fullmatch(r"[a-f0-9]{64}", p.name))
     result = []
-    for key in keys:
+    for key in _account_keys():
         if not token_path(key).exists():
             continue
         item = profile(key)
@@ -117,7 +120,7 @@ def accounts():
     return result
 
 
-def import_client_secret(source: Path) -> None:
+def import_client_secret(source: Path, *, replace=False) -> None:
     """Checks and copies the file downloaded from Google Cloud.
     Vérifie et copie le fichier téléchargé depuis Google Cloud.
     """
@@ -127,8 +130,10 @@ def import_client_secret(source: Path) -> None:
         raise ProviderError(f"Cannot read this file as JSON: {error}") from error
 
     installed = data.get("installed") if isinstance(data, dict) else None
-    if not isinstance(installed, dict) or not installed.get("client_id") \
-            or not installed.get("client_secret"):
+    if not isinstance(installed, dict) or not all(
+        isinstance(installed.get(k), str) and installed[k].strip()
+        for k in ("client_id", "client_secret")
+    ):
         raise ProviderError(
             "This is not a valid client secret file. In Google Cloud, create an "
             "OAuth client of type 'Desktop app' and download its JSON file."
@@ -136,8 +141,28 @@ def import_client_secret(source: Path) -> None:
 
     target = client_secret_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-    _restrict(target)
+    if replace and (installed.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth"
+                    or installed.get("token_uri") != "https://oauth2.googleapis.com/token"):
+        raise ProviderError("Invalid Google OAuth endpoints.")
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+        staged = Path(folder) / target.name
+        staged.write_text(json.dumps(data), encoding="utf-8")
+        _restrict(staged)
+        moved = []
+        try:
+            if replace:
+                # Keep profiles for reconnection. / Conserver les profils pour la reconnexion.
+                for key in _account_keys():
+                    for path in (token_path(key), _authorized_at_path(key)):
+                        if path.exists():
+                            backup = Path(folder) / f"{key}-{path.name}"
+                            os.replace(path, backup)
+                            moved.append((path, backup))
+            os.replace(staged, target)
+        except OSError:
+            for path, backup in reversed(moved):
+                os.replace(backup, path)
+            raise
 
 
 def _restrict(path: Path) -> None:
@@ -272,7 +297,14 @@ def authorize(open_browser: bool = True, expected=None, cancelled=None) -> str:
     elif match:
         key = match["key"]
     else:
-        key = hashlib.sha256(address.encode()).hexdigest() if token_path().exists() else "main"
+        main = profile("main")
+        hashed = hashlib.sha256(address.encode()).hexdigest()
+        if main and main["address"] == address:
+            key = "main"
+        elif main or token_path().exists() or profile(hashed):
+            key = hashed
+        else:
+            key = "main"
     if any(item["key"] == key and item["address"] != address for item in known):
         raise AuthError("Disconnect the unidentified account before adding it again.")
     if cancelled and cancelled():
@@ -365,6 +397,10 @@ def _run(request):
     except HttpError as error:
         status = getattr(error.resp, "status", 0)
         reason = _reason(error)
+        if status == 403 and re.search(r"\bproject\s+#?\d+\s+has been deleted\b", reason, re.I):
+            raise ProjectDeletedError(
+                "The Google Cloud project was deleted. Import the new OAuth JSON and reconnect."
+            ) from error
         if status == 401 or (status == 403 and "insufficient" in reason.lower()):
             raise AuthError("Gmail refused the sign-in. Please reconnect.") from error
         raise ProviderError(f"Gmail error {status}: {reason}") from error

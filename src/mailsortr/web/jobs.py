@@ -15,7 +15,7 @@ from typing import Any, Callable
 from mailsortr.actions import BusyError
 from mailsortr.classifier.ollama_client import OllamaError
 from mailsortr.config import ConfigError
-from mailsortr.providers.base import AuthError, ProviderError
+from mailsortr.providers.base import AuthError, ProjectDeletedError, ProviderError
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,8 @@ def error_code(error: BaseException) -> str:
     """Short code the page translates into a message for the user.
     Code court que la page traduit en message pour l'utilisateur.
     """
+    if isinstance(error, ProjectDeletedError):
+        return "project_deleted"
     if isinstance(error, AuthError):       # must come before ProviderError / doit précéder ProviderError
         return "auth"
     if isinstance(error, ProviderError):

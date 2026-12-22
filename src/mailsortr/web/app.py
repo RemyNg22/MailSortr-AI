@@ -46,6 +46,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 COOKIE_NAME = "mailsortr_session"
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 STATUS = {
+    "project_deleted": 403,
     "auth": 401, "ollama": 503, "busy": 409, "config": 400,
     "invalid": 400, "provider": 502, "internal": 500,
 }
@@ -281,7 +282,8 @@ def create_app(state: AppState | None = None) -> Flask:
         return _error(code, public_message(error, code), STATUS[code])
 
     def start(kind, work):
-        return jsonify(job=state.jobs.start(kind, work)), 202
+        with account_lock:
+            return jsonify(job=state.jobs.start(kind, work)), 202
 
     mailboxes = {"main": state}
     account_lock = threading.RLock()
@@ -430,10 +432,18 @@ def create_app(state: AppState | None = None) -> Flask:
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "client_secret.json"
             file.save(target)
-            try:
-                gmail.import_client_secret(target)
-            except ProviderError as error:
-                raise ValueError(str(error)) from error
+            with account_lock:
+                ensure_idle()
+                replace = request.form.get("replace") == "true"
+                if gmail.client_secret_path().exists() and not replace:
+                    return _error("confirm_replace", "Confirm replacement first.", 409)
+                try:
+                    gmail.import_client_secret(target, replace=replace)
+                except ProviderError:
+                    return _error("invalid_client", "Invalid Google desktop client JSON.", 400)
+                if replace:
+                    for box in mailboxes.values():
+                        box.reset_provider()
         return jsonify(ok=True)
 
     @app.post("/api/gmail/authorize")

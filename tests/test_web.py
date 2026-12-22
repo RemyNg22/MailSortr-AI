@@ -182,10 +182,10 @@ def test_config_validation_and_roundtrip(api):
     assert response.get_json()["error"]["code"] == "config"
 
 
-def upload(api, content: bytes):
+def upload(api, content: bytes, *, replace=False):
     return api.client.post(
         "/api/gmail/secret",
-        data={"file": (io.BytesIO(content), "client_secret.json")},
+        data={"file": (io.BytesIO(content), "client_secret.json"), "replace": str(replace).lower()},
         content_type="multipart/form-data",
         headers=HEADERS,
     )
@@ -197,6 +197,53 @@ def test_secret_upload_is_validated(api):
     assert upload(api, good).status_code == 200
     data = api.get("/api/state").get_json()
     assert data["gmail"]["secret_imported"] is True and data["gmail"]["connected"] is False
+
+
+def desktop_json(client):
+    return json.dumps({"installed": {
+        "client_id": client, "client_secret": "fixture",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+    }}).encode()
+
+
+def test_replace_client_requires_confirmation_and_valid_json(api):
+    assert upload(api, desktop_json("old")).status_code == 200
+    gmail.token_path().touch()
+    gmail.save_profile("main", "test@example.com", "Demo", "blue")
+    assert upload(api, desktop_json("new")).status_code == 409
+    for bad in (b"{}", b"invalid", desktop_json("new").replace(b"googleapis", b"invalid")):
+        response = upload(api, bad, replace=True)
+        assert response.status_code == 400
+        assert response.get_json()["error"]["code"] == "invalid_client"
+    assert gmail.token_path().exists()
+    assert gmail.client_secret_path().read_bytes() == desktop_json("old")
+
+
+def test_replace_client_write_failure_restores_sessions(api, monkeypatch):
+    upload(api, desktop_json("old"))
+    gmail.token_path().touch()
+    gmail._authorized_at_path().touch()
+    replace = gmail.os.replace
+
+    def fail_install(source, target):
+        if target == gmail.client_secret_path():
+            raise PermissionError("test")
+        replace(source, target)
+
+    monkeypatch.setattr(gmail.os, "replace", fail_install)
+    assert upload(api, desktop_json("new"), replace=True).status_code == 500
+    assert gmail.token_path().exists() and gmail._authorized_at_path().exists()
+    assert gmail.client_secret_path().read_bytes() == desktop_json("old")
+
+
+def test_project_deleted_job(api, monkeypatch):
+    def deleted(**kwargs):
+        raise gmail.ProjectDeletedError("Project deleted")
+
+    monkeypatch.setattr(gmail, "authorize", deleted)
+    api.post("/api/gmail/authorize")
+    assert api.job()["error_code"] == "project_deleted"
 
 
 def test_model_download_reports_progress(api):
@@ -459,6 +506,33 @@ def test_wrong_login_never_replaces_account(api, monkeypatch):
     assert gmail.accounts()[0]["address"] == api.provider.account
 
 
+def test_replace_client_reconnect_in_reverse_order(api, monkeypatch):
+    from types import SimpleNamespace
+
+    upload(api, desktop_json("old"))
+    addresses = iter(["a@example.com", "b@example.com", "b@example.com", "a@example.com"])
+    monkeypatch.setattr(gmail, "_browser_login", lambda *args: SimpleNamespace(to_json=lambda: "{}"))
+    monkeypatch.setattr(gmail.InstalledAppFlow, "from_client_secrets_file", lambda *args: object())
+    monkeypatch.setattr(gmail, "build", lambda *args, **kwargs: object())
+    monkeypatch.setattr(gmail, "_fetch_address", lambda service: next(addresses))
+
+    def login():
+        api.post("/api/gmail/authorize")
+        assert api.job()["state"] == "done"
+
+    login()
+    login()
+    gmail.save_profile("main", "a@example.com", "Personal", "purple")
+    profiles = gmail.accounts()
+    api.state.provider()
+    assert upload(api, desktop_json("new"), replace=True).status_code == 200
+    assert not gmail.accounts() and api.state._provider is None
+    assert gmail.client_secret_path().read_bytes() == desktop_json("new")
+    login()
+    login()
+    assert gmail.accounts() == profiles
+
+
 def test_add_reconnect_and_remove_two_accounts(api, monkeypatch):
     from types import SimpleNamespace
 
@@ -505,6 +579,7 @@ def test_cancel_signin_and_start_another_job(api, local_login):
     flow, opened = local_login
     job_id = api.post("/api/gmail/authorize").get_json()["job"]
     assert opened.wait(3)
+    assert upload(api, desktop_json("new"), replace=True).status_code == 409
     assert not api.post("/api/job/cancel", {"id": job_id - 1}).get_json()["cancelled"]
     assert api.post("/api/job/cancel", {"id": job_id}).get_json()["cancelled"]
     api.state.jobs.wait(2)

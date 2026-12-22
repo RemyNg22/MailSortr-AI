@@ -169,6 +169,19 @@
     </div>
     </div>
   </dialog>
+  <dialog id="replace-client" aria-labelledby="replace-title">
+    <form id="replace-form">
+      <h3 id="replace-title" data-i18n="oauth.replace"></h3>
+      <p data-i18n="oauth.warning"></p>
+      <label for="replacement-file" data-i18n="setup.file"></label>
+      <input type="file" id="replacement-file" accept=".json,application/json" required>
+      <p id="replacement-error" role="alert"></p>
+      <div class="row">
+        <button type="button" id="replace-cancel" data-i18n="progress.cancel"></button>
+        <button class="primary" id="replace-submit" data-i18n="oauth.confirm"></button>
+      </div>
+    </form>
+  </dialog>
   <main>
     <div id="saved-scan" class="step" hidden>
       <strong id="scan-info"></strong>
@@ -237,6 +250,7 @@
         <button id="secret-import" class="primary needs-idle" data-i18n="setup.gmail.import"></button>
       </div>
       <button id="setup-connect" class="primary needs-idle" data-i18n="setup.gmail.connect" hidden></button>
+      <button id="setup-replace" class="link needs-idle" data-i18n="oauth.replace" hidden></button>
     </div>
     <div id="setup-categories" hidden>
       <p data-i18n="setup.customize"></p>
@@ -304,6 +318,11 @@
       </div>
       <p class="hint" data-i18n="accounts.help"></p>
       <div id="account-list"></div>
+      <section class="step">
+        <strong data-i18n="oauth.title"></strong>
+        <p class="hint" id="client-status"></p>
+        <button class="link needs-idle" id="manage-client"></button>
+      </section>
       <button id="open-guide" class="link" data-i18n="accounts.guide"></button>
     </section>
     <section id="tab-settings" hidden>

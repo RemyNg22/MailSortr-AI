@@ -20,6 +20,21 @@ class Req:
         return self.fn()
 
 
+@pytest.mark.parametrize("reason, expected", [
+    ("Project #123456 has been deleted.", gmail.ProjectDeletedError),
+    ("Quota exceeded", ProviderError),
+    ("Insufficient permissions", AuthError),
+])
+def test_project_deleted_is_distinct_from_other_forbidden_errors(reason, expected):
+    def fail():
+        raise HttpError(httplib2.Response({"status": "403"}),
+                        json.dumps({"error": {"message": reason}}).encode())
+
+    with pytest.raises(expected) as caught:
+        gmail._run(Req(fail))
+    assert type(caught.value) is expected
+
+
 class FakeGmail:
     """Imitates the chain service.users().messages()... / Imite la chaîne service.users().messages()..."""
 

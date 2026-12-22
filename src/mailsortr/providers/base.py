@@ -25,6 +25,10 @@ class AuthError(ProviderError):
     """
 
 
+class ProjectDeletedError(AuthError):
+    """The OAuth project was deleted. / Le projet OAuth a été supprimé."""
+
+
 @dataclass(frozen=True)
 class MailMessage:
     """Light description of an email (no body).
