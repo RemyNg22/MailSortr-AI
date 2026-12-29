@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from mailsortr.config import ConfigError, load_config, parse_config
+from mailsortr.defaults import default_config
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "categories.example.yaml"
 
@@ -18,14 +19,14 @@ def make(count: int) -> dict:
 
 def test_example_file_is_valid():
     config = load_config(EXAMPLE)
-    assert 2 <= len(config.categories) <= 15
+    assert config == parse_config(default_config("en"))
     assert config.simulate is True
 
 
-def test_fifteen_categories_ok_sixteen_rejected():
-    assert len(parse_config(make(15)).categories) == 15
+def test_category_limit():
+    assert len(parse_config(make(30)).categories) == 30
     with pytest.raises(ConfigError):
-        parse_config(make(16))
+        parse_config(make(31))
 
 
 def test_remote_url_is_rejected():

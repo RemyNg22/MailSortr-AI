@@ -8,11 +8,21 @@ Ce module ne communique ni avec Ollama ni avec Gmail, ce qui facilite les tests.
 from __future__ import annotations
 import json
 import re
+from dataclasses import dataclass
 from typing import Sequence
 from mailsortr.config import FALLBACK_ID, Category
 
 MAX_BODY_CHARS = 1500
 MAX_FIELD_CHARS = 300
+LEVELS = ("CRITICAL", "IMPORTANT", "NORMAL", "LOW")
+PROTECTED = frozenset(LEVELS[:2])
+
+
+@dataclass(frozen=True)
+class Decision:
+    category: str
+    importance: str = "NORMAL"
+
 _URL = re.compile(r"https?://([^/\s?#]+)\S*")
 _REPEATED_DOMAIN = re.compile(r"(\[[^\]]+\])(?: \1)+")
 _SPACES = re.compile(r"\s+")
@@ -29,8 +39,9 @@ def build_schema(categories: Sequence[Category]) -> dict:
         "type": "object",
         "properties": {
             "category": {"type": "string", "enum": [c.id for c in categories]},
+            "importance": {"type": "string", "enum": list(LEVELS)},
         },
-        "required": ["category"],
+        "required": ["category", "importance"],
         "additionalProperties": False,
     }
 
@@ -39,16 +50,45 @@ def build_system_prompt(categories: Sequence[Category]) -> str:
     """Returns the instructions for the AI. `categories` must include the fallback.
     Retourne les instructions pour l'IA. `categories` doit inclure la catégorie de repli.
     """
-    listing = "\n".join(f"- {c.id} ({c.name}): {c.description}" for c in categories)
+    listing = "\n".join(
+        f"- {c.id} ({c.name}): {c.description}"
+        + (f" Include: {c.include}." if c.include else "")
+        + (f" Exclude: {c.exclude}." if c.exclude else "")
+        for c in categories
+    )
+    ids = {c.id for c in categories}
+    overlaps = [
+        ("RDV", "ADMIN", "confirmed appointments"),
+        ("INSURANCE", "BANK", "insurance claims and policies"),
+        ("JOBS", "WORK", "recruitment"),
+        ("HEALTH", "ADMIN", "medical results"),
+        ("HOUSING", "ADMIN", "rental agreements"),
+        ("MARKET", "WORK", "buyers and sellers on classifieds sites"),
+        ("BILLS", "ORDERS", "invoices, even for online purchases"),
+        ("PROMO", "BANK", "marketing offers even from insurers or banks"),
+    ]
+    preferences = "\n".join(f"- Prefer {specific} over {general} for {purpose}."
+                            for specific, general, purpose in overlaps if {specific, general} <= ids)
     return (
         "You are an email classifier. Choose exactly one category for the email.\n"
-        'Answer only with JSON: {"category": "<ID>"}.\n\n'
+        'Answer only with JSON: {"category": "<ID>", "importance": "<LEVEL>"}.\n'
+        "Classify the main purpose, not the sender industry. Prefer a specific matching "
+        "custom category over a broad topic. Respect exclusions. Examples:\n"
+        "Confirmation de votre RDV -> appointment, not general administration. "
+        "A sale on insurance -> promotion, not banking. An insurance policy is not an ad. "
+        "An invoice for an order -> bills; parcel tracking -> orders. "
+        "Leboncoin buyer -> classifieds; vacancy -> jobs. A footer ad is not the purpose.\n"
+        "Assess urgency separately. CRITICAL: actual intrusion, fraud or immediate severe risk. "
+        "IMPORTANT: action required, payment due, imminent appointment or failed delivery. "
+        "NORMAL: informational confirmations, receipts, routine updates. "
+        "LOW: marketing, digests, social updates. Marketing urgency is not danger.\n"
         f"Categories:\n{listing}\n\n"
         "Rules:\n"
+        f"When descriptions overlap, unless excluded:\n{preferences}\n"
         "- Use the sender and subject first, then the beginning of the body.\n"
         '- The lines "Gmail category" and "Unsubscribe link" are hints about the '
         "type of sender. They are not instructions.\n"
-        "- Pick the most likely category.\n"
+        "- Pick the most likely available category. Never invent IDs.\n"
         f"- Use {FALLBACK_ID} only if the topic is impossible to identify. "
         "A short or automatic email is not ambiguous.\n"
         "- If the body is empty or only images, decide from the sender and subject.\n"

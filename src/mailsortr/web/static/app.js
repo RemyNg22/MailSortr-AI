@@ -651,7 +651,8 @@ function keys() {
 
 function filteredProposals() {
   const key = $("review-filter").value;
-  return key ? proposals.filter(p => p.account === key) : proposals;
+  const level = $("priority-filter").value;
+  return proposals.filter(p => (!key || p.account === key) && (!level || p.importance === level));
 }
 
 function options(id, items, all, value) {
@@ -799,7 +800,7 @@ function wireAccounts() {
   });
   $("add-account").onclick = () => beginConnection();
   $("account-filter").onchange = () => activeTab === "history" ? loadHistory() : loadDashboard();
-  $("review-filter").onchange = () => { page = 0; renderPage(); };
+  $("priority-filter").onchange = $("review-filter").onchange = () => { page = 0; renderPage(); };
   $("all-mailboxes").onchange = event => {
     $("mailbox-options").querySelectorAll("input").forEach(i => i.checked = event.target.checked);
     changeSelection();
@@ -888,9 +889,11 @@ function proposalRow(p) {
   });
   const choice = cell("");
   choice.append(select);
+  const priority = cell(t(`priority.${p.importance}`));
+  priority.className = "priority-" + p.importance;
   row.append(
     checkCell(t("review.select") + " · " + p.subject, p.selected, false, value => p.selected = value),
-    accountCell(p.address), cell(p.sender), cell(p.subject), choice,
+    accountCell(p.address), cell(p.sender), cell(p.subject), choice, priority,
     checkCell(t("review.archiveCol") + " · " + p.subject, p.archive, !p.can_archive, value => {
       p.archive = value;
       if (value) p.selected = true;
@@ -934,7 +937,7 @@ async function loadProposals(reset = false, append = false) {
         p.account = a.key;
         p.address = a.address;
         p.selected = old?.selected ?? true;
-        p.archive = p.can_archive && (old?.category_id === p.category_id &&
+        p.archive = p.can_archive && (old?.category_id === p.category_id && old.importance === p.importance &&
           old.archivable === p.archivable ? old.archive : p.archivable);
         items.push(p);
       }
@@ -1226,6 +1229,8 @@ function editCategory(category = null) {
   $("editor-title").textContent = t(category ? "cat.edit" : "cat.add");
   $("category-name").value = category?.name || "";
   $("category-description").value = category?.description || "";
+  $("category-include").value = category?.include || "";
+  $("category-exclude").value = category?.exclude || "";
   $("category-archive").checked = category?.archive || false;
   $("category-error").textContent = "";
   $("category-editor").showModal();
@@ -1248,13 +1253,14 @@ async function changeCategory(removeId = null) {
           list.some(c => c.id !== editingId && c.name.toLowerCase() === name.toLowerCase())) {
         throw new Error(t("cat.invalid"));
       }
-      const category = { name, description, archive: $("category-archive").checked };
+      const category = { name, description, archive: $("category-archive").checked,
+        include: $("category-include").value.trim(), exclude: $("category-exclude").value.trim() };
       if (editingId) {
         const current = list.find(c => c.id === editingId);
         if (!current) throw new Error(t("cat.invalid"));
         Object.assign(current, category);
       } else {
-        if (list.length >= 15) throw new Error(t("cat.help"));
+        if (list.length >= 30) throw new Error(t("cat.help"));
         const id = "CAT_" + crypto.randomUUID().slice(0, 8).toUpperCase();
         list.push({ id, ...category });
       }
@@ -1282,7 +1288,28 @@ function wireCategories() {
   };
 }
 
+function missingCategories(config, defaults) {
+  return defaults.categories.filter(item => !config.categories.some(c =>
+    c.id === item.id || c.name.toLowerCase() === item.name.toLowerCase()
+  )).slice(0, 30 - config.categories.length);
+}
+
+async function suggestCategories() {
+  try {
+    const { config } = await api("/api/config");
+    const defaults = await api("/api/defaults?language=" + config.language);
+    const additions = missingCategories(config, defaults.config);
+    if (!additions.length || !confirm(t("cat.confirmDefaults") + "\n\n" +
+        additions.map(c => c.name).join(", "))) return;
+    config.categories.push(...additions);
+    await api("/api/config", { method: "PUT", json: config });
+    await loadPreferences();
+    showBanner(t("cat.updated"), "info");
+  } catch (error) { handleError(error); }
+}
+
 async function loadPreferences() {
+  $("suggest-categories").hidden = true;
   if (!appState?.config.valid) {
     $("add-category").hidden = true;
     $("category-count").textContent = "—";
@@ -1293,7 +1320,10 @@ async function loadPreferences() {
   try {
     const { config } = await api("/api/config");
     $("category-count").textContent = config.categories.length;
-    $("add-category").hidden = $("review-add").hidden = config.categories.length >= 15;
+    $("add-category").hidden = $("review-add").hidden = config.categories.length >= 30;
+    const defaults = await api("/api/defaults?language=" + config.language);
+    $("suggest-categories").hidden = !missingCategories(config, defaults.config).length;
+    $("suggest-categories").onclick = suggestCategories;
     $("category-list").replaceChildren(...config.categories.map(category => {
       const item = document.createElement("div");
       item.className = "step";

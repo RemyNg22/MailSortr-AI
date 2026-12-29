@@ -7,11 +7,13 @@ Ce module parle à l'interface MailProvider, jamais à un fournisseur précis.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, Sequence
 from mailsortr import storage as st
+from mailsortr.classifier.prompt import PROTECTED
 from mailsortr.config import FALLBACK_ID, AppConfig, Category
 from mailsortr.providers.base import AuthError, MailMessage, MailProvider, ProviderError
 from mailsortr.storage import Storage
@@ -54,6 +56,7 @@ class Proposal:
     message: MailMessage
     category_id: str
     from_cache: bool = False
+    importance: str = "NORMAL"
 
 
 @dataclass
@@ -102,6 +105,10 @@ class Sorter:
         self.classifier = classifier
         self.storage = storage
         self._categories = {c.id: c for c in config.all_categories}
+        # Version the inference rules, not the Gmail label prefix.
+        # Versionner les règles de classement indépendamment du préfixe Gmail.
+        rules = ("v2", classifier.model, config.categories)
+        self.rules = hashlib.sha256(repr(rules).encode()).hexdigest()
 
     # Helpers / Outils
 
@@ -121,9 +128,9 @@ class Sorter:
         message = proposal.message
         self.storage.save_classification(
             self.provider.account, message.id, category_id, "user",
-            message.sender, message.subject, corrected=True,
+            message.sender, message.subject, corrected=True, importance=proposal.importance,
         )
-        return Proposal(message, category_id, from_cache=True)
+        return Proposal(message, category_id, from_cache=True, importance=proposal.importance)
 
     # 1. Classification (changes nothing in the mailbox)
     # Classification (ne modifie rien dans la boîte mail)
@@ -135,15 +142,15 @@ class Sorter:
         reusable = (
             cached is not None
             and cached["category_id"] in self._categories
-            and (use_cache or cached["corrected"])
+            and (cached["corrected"] or (use_cache and cached["rules"] == self.rules))
         )
         if reusable:
-            proposal = Proposal(message, cached["category_id"], from_cache=True)
+            proposal = Proposal(message, cached["category_id"], True, cached["importance"])
         else:
             body = self.provider.get_body(message_id)
             # An OllamaError is not caught: if the AI is down, everything stops.
             # Une OllamaError n'est pas interceptée : si l'IA est en panne, tout s'arrête.
-            category_id = self.classifier.classify(
+            args = (
                 self.config.all_categories,
                 message.sender,
                 message.subject,
@@ -151,11 +158,18 @@ class Sorter:
                 message.provider_hint,
                 message.has_unsubscribe,
             )
+            if hasattr(self.classifier, "classify_result"):
+                examples = [(s, c) for s, c in self.storage.correction_examples(account, message.sender)
+                            if c in self._categories and c != FALLBACK_ID]
+                result = self.classifier.classify_result(*args, examples=examples)
+                category_id, importance = result.category, result.importance
+            else:
+                category_id, importance = self.classifier.classify(*args), "NORMAL"
             self.storage.save_classification(
                 account, message_id, category_id, self.classifier.model,
-                message.sender, message.subject,
+                message.sender, message.subject, importance=importance, rules=self.rules,
             )
-            proposal = Proposal(message, category_id)
+            proposal = Proposal(message, category_id, importance=importance)
         return proposal
 
     def classify(
@@ -253,6 +267,16 @@ class Sorter:
         if not labeled:
             return  # no archiving for a mail that could not be labelled / pas d'archivage si le libellé a échoué
         report.labeled += 1
+
+        if proposal.importance in PROTECTED:
+            priority = "Important" if proposal.importance == "IMPORTANT" else (
+                "Critique" if self.config.language == "fr" else "Critical")
+            extra = f"{self.config.label_prefix}/{priority}"
+            if extra.casefold() != label.casefold():
+                self._do(run_id, message.id, st.LABEL, category.id, extra, simulate,
+                         lambda: self.provider.add_label(message.id, extra), report)
+            if not manual:
+                return
 
         if archive and manual:
             try:

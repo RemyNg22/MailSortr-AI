@@ -14,7 +14,7 @@ from typing import Iterator
 from platformdirs import user_data_path
 from mailsortr.config import APP_NAME
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_TEXT = 300  # sender and subject are truncated / expéditeur et objet sont tronqués
 
 # Action types / Types d'action
@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS classifications (
     sender      TEXT NOT NULL DEFAULT '',
     subject     TEXT NOT NULL DEFAULT '',
     corrected   INTEGER NOT NULL DEFAULT 0,
+    importance  TEXT NOT NULL DEFAULT 'NORMAL',
+    rules       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (account, gmail_id)
@@ -151,6 +153,15 @@ class Storage:
                     "This history file was created by a newer version of MailSortr AI."
                 )
             connection.executescript(SCHEMA)
+            if version < 2:
+                connection.execute("BEGIN IMMEDIATE")
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(classifications)")}
+                if "importance" not in columns:
+                    connection.execute("ALTER TABLE classifications ADD COLUMN importance TEXT NOT NULL DEFAULT 'NORMAL'")
+                if "rules" not in columns:
+                    connection.execute("ALTER TABLE classifications ADD COLUMN rules TEXT NOT NULL DEFAULT ''")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_corrections "
+                               "ON classifications(account, sender, updated_at) WHERE corrected=1")
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # Classifications / Classifications
@@ -164,6 +175,8 @@ class Storage:
         sender: str = "",
         subject: str = "",
         corrected: bool = False,
+        importance: str = "NORMAL",
+        rules: str = "",
     ) -> None:
         """Saves a category. A user correction is never overwritten by the AI.
         Enregistre une catégorie. Une correction de l'utilisateur n'est jamais écrasée par l'IA.
@@ -174,20 +187,33 @@ class Storage:
                 """
                 INSERT INTO classifications
                     (account, gmail_id, category_id, model, sender, subject,
-                     corrected, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     corrected, created_at, updated_at, importance, rules)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account, gmail_id) DO UPDATE SET
                     category_id = excluded.category_id,
                     model       = excluded.model,
                     sender      = excluded.sender,
                     subject     = excluded.subject,
                     corrected   = excluded.corrected,
+                    importance  = excluded.importance,
+                    rules       = excluded.rules,
                     updated_at  = excluded.updated_at
                 WHERE classifications.corrected = 0 OR excluded.corrected = 1
                 """,
                 (account, gmail_id, category_id, model, _short(sender), _short(subject),
-                 int(corrected), now, now),
+                 int(corrected), now, now, importance, rules),
             )
+
+    def correction_examples(self, account, sender):
+        if not sender:
+            return []
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT subject, category_id FROM classifications
+                WHERE account=? AND sender=? AND corrected=1
+                ORDER BY updated_at DESC LIMIT 3
+            """, (account, _short(sender)))
+            return [(row[0][:100], row[1]) for row in rows if row[0]]
 
     def get_classification(self, account: str, gmail_id: str) -> dict | None:
         with self._connect() as connection:

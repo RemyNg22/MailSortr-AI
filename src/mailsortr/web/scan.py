@@ -44,7 +44,8 @@ class Scan:
                 data = json.loads(row["proposal"])
                 category = data["category_id"]
                 yield Proposal(MailMessage(**data["message"]),
-                               category if category in valid else FALLBACK_ID, True)
+                               category if category in valid else FALLBACK_ID, True,
+                               data.get("importance", "NORMAL"))
 
     def save(self, message_id, proposal):
         with self.storage._connect() as db:
@@ -111,6 +112,15 @@ class Scan:
             info = self.status()
         if resume and info["listed"]:
             self.reconcile()
+            # Revisit stale AI suggestions only. / Revoir uniquement les suggestions IA périmées.
+            with self.storage._connect() as db:
+                db.execute("""
+                    UPDATE scan_items SET state='pending', proposal=NULL
+                    WHERE account=? AND state='ready' AND EXISTS (
+                        SELECT 1 FROM classifications c
+                        WHERE c.account=scan_items.account AND c.gmail_id=scan_items.gmail_id
+                          AND c.corrected=0 AND c.rules<>?)
+                """, (self.account, sorter.rules))
             info = self.status()
             if not info:
                 state.clear_proposals()

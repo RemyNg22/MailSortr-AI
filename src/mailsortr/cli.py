@@ -135,11 +135,12 @@ def _print_proposals(sorter: Sorter, result: ClassifyResult, archive: bool) -> N
         category = categories.get(proposal.category_id)
         name = category.name if category else proposal.category_id
         mark = " [archive]" if (
-            archive and category and sorter.should_archive(proposal.message, category)
+            archive and category and proposal.importance not in ("IMPORTANT", "CRITICAL")
+            and sorter.should_archive(proposal.message, category)
         ) else ""
         print(
             f"  {_cut(name, 16):<16} | {_cut(proposal.message.sender, 28):<28} | "
-            f"{_cut(proposal.message.subject, 40)}{mark}"
+            f"{_cut(proposal.message.subject, 40)} [{proposal.importance}]{mark}"
         )
     print(
         f"{len(result.proposals)} proposal(s), {result.skipped} already sorted, "
@@ -168,7 +169,7 @@ def cmd_init(args) -> int:
         print(f"A configuration already exists: {path}\nUse --force to overwrite it.")
         return 1
     save_config(parse_config(default_config(args.language)), path)
-    print(f"Configuration created: {path}\nEdit it to choose your own categories (2 to 15).")
+    print(f"Configuration created: {path}\nEdit it to choose your own categories (2 to 30).")
     return 0
 
 

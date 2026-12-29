@@ -366,6 +366,38 @@ def test_inventory_pages_and_filters(api):
     assert api.job()["result"]["count"] == 0
 
 
+def test_resume_after_category_edit_refreshes_only_ai_decisions(api):
+    from mailsortr.classifier.prompt import Decision
+
+    ai = FakeOllama()
+    api.state.classifier_factory = lambda llm: ai
+    assert sort_all(api)["state"] == "done"
+    api.post("/api/proposals/m1/correct", {"category_id": "BANK"})
+    config = api.get("/api/config").get_json()["config"]
+    config["categories"].append(dict(id="CAR", name="Auto", description="Car repairs",
+                                     include="garage", exclude="sales", archive=True))
+    assert api.put("/api/config", config).status_code == 200
+    calls = []
+
+    def classify(*args, **kwargs):
+        calls.append(args[2])
+        return Decision("CAR", "IMPORTANT")
+
+    ai.classify_result = classify
+    api.post("/api/sort", {"resume": True})
+    assert api.job()["state"] == "done"
+    assert len(calls) == 3
+    api.post("/api/scan/restore")
+    items = api.get("/api/proposals").get_json()["proposals"]
+    assert len(items) == 4
+    for item in items:
+        if item["id"] == "m1":
+            assert item["category_id"] == "BANK"
+        else:
+            assert item["importance"] == "IMPORTANT" and item["category_id"] == "CAR"
+            assert not item["archivable"]
+
+
 def test_category_changes_keep_review(api):
     sort_all(api)
     config = api.get("/api/config").get_json()["config"]

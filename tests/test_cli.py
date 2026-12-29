@@ -21,7 +21,7 @@ def env(tmp_path, monkeypatch):
 def test_default_configs_are_valid():
     for language in ("en", "fr"):
         config = parse_config(default_config(language))
-        assert 2 <= len(config.categories) <= 15
+        assert len(config.categories) == 17
         assert config.language == language
 
 

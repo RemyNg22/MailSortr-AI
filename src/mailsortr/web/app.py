@@ -21,6 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from mailsortr import __version__
 from mailsortr.actions import BusyError, Proposal, Sorter, can_archive
+from mailsortr.classifier.prompt import PROTECTED
 from mailsortr.classifier.ollama_client import OllamaClient, OllamaError
 from mailsortr.config import (
     AppConfig,
@@ -219,12 +220,13 @@ def _proposal_json(proposal: Proposal, categories: dict) -> dict:
         "is_unread": message.is_unread,
         "is_starred": message.is_starred,
         "category_id": proposal.category_id,
+        "importance": proposal.importance,
         "from_cache": proposal.from_cache,
         # Would this mail leave the inbox if the user asks to archive?
         # Ce mail quitterait-il la boîte de réception si l'utilisateur demande l'archivage ?
         "can_archive": message.in_inbox and not message.is_starred and category is not None
                        and category.id != "UNSURE",
-        "archivable": bool(category and can_archive(message, category)),
+        "archivable": bool(proposal.importance not in PROTECTED and category and can_archive(message, category)),
     }
 
 
@@ -387,7 +389,7 @@ def create_app(state: AppState | None = None) -> Flask:
         for box in list(mailboxes.values()):
             for item in box.list_proposals():
                 if item.category_id not in valid:
-                    replacement = Proposal(item.message, "UNSURE")
+                    replacement = Proposal(item.message, "UNSURE", importance=item.importance)
                     box.replace_proposal(replacement)
                     box.scan().save(item.message.id, replacement)
         return jsonify(config=config_to_dict(config))

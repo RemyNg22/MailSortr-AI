@@ -8,7 +8,7 @@ import yaml
 from platformdirs import user_config_path
 
 APP_NAME = "mailsortr"
-MAX_CATEGORIES = 15
+MAX_CATEGORIES = 30
 MIN_CATEGORIES = 2
 FALLBACK_ID = "UNSURE"
 LANGUAGES = ("en", "fr")
@@ -32,6 +32,8 @@ class Category:
     name: str          # display name, used as the Gmail label: AI/<name> / nom affiché, utilisé comme étiquette Gmail : AI/<name>
     description: str   # tells the AI what belongs here / indique à l'IA ce qui appartient ici
     archive: bool = False  # True: mails of this category may leave the inbox / True : les mails de cette catégorie peuvent quitter la boîte de réception
+    include: str = ""
+    exclude: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,7 +84,12 @@ def _parse_category(raw: object, index: int) -> Category:
     archive = raw.get("archive", False)
     _require(isinstance(archive, bool), f"{where}: archive must be true or false")
 
-    return Category(cid, name, description, archive)
+    examples = []
+    for key in ("include", "exclude"):
+        value = raw.get(key, "")
+        _require(isinstance(value, str) and len(value) <= 200, f"{where}: invalid {key}")
+        examples.append(value.strip())
+    return Category(cid, name, description, archive, *examples)
 
 
 def _parse_llm(raw: object) -> LLMConfig:
@@ -193,7 +200,8 @@ def config_to_dict(config: AppConfig) -> dict:
             "timeout_seconds": config.llm.timeout_seconds,
         },
         "categories": [
-            {"id": c.id, "name": c.name, "description": c.description, "archive": c.archive}
+            {"id": c.id, "name": c.name, "description": c.description, "archive": c.archive,
+             "include": c.include, "exclude": c.exclude}
             for c in config.categories
         ],
     }

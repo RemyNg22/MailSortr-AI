@@ -1,6 +1,7 @@
 # Tests for the core logic, with a fake provider and a fake AI (no Gmail, no Ollama).
 # Tests de la logique centrale, avec un faux fournisseur et une fausse IA (ni Gmail, ni Ollama).
 from dataclasses import replace
+from mailsortr.classifier.prompt import Decision
 
 import pytest
 
@@ -124,6 +125,36 @@ def build(tmp_path, simulate=False):
     classifier = FakeClassifier(ANSWERS)
     sorter = Sorter(make_config(simulate), provider, classifier, storage)
     return sorter, provider, classifier, storage
+
+
+@pytest.mark.parametrize("level,label", [("IMPORTANT", "Important"), ("CRITICAL", "Critique")])
+def test_priority_survives_cache_and_blocks_auto_archive(tmp_path, level, label):
+    sorter, provider, classifier, storage = build(tmp_path)
+    classifier.classify_result = lambda *a, **kw: Decision("PROMO", level)
+    sorter = Sorter(replace(sorter.config, language="fr"), provider, classifier, storage)
+    item = sorter.classify_one("m2", True)
+    cached = sorter.classify_one("m2", True)
+    assert cached.from_cache and cached.importance == level
+    assert sorter.correct(item, "PROMO").importance == level
+    assert sorter.classify_one("m2", False).importance == level
+    report = sorter.apply([item], archive=True)
+    assert not report.archived and "m2" in provider.inbox
+    assert provider.labels["m2"] == {"AI/Promotions", "AI/" + label}
+    sorter.undo_run(report.run_id)
+    assert not provider.labels["m2"]
+
+
+def test_category_changes_refresh_cache_except_user_choices(tmp_path):
+    sorter, provider, classifier, storage = build(tmp_path)
+    sorter.classify_one("m1", True)
+    sorter.correct(sorter.classify_one("m2", True), "BANK")
+    bank, promo = sorter.config.categories
+    config = replace(sorter.config, categories=(replace(bank, exclude="sale"), promo))
+    changed = Sorter(config, provider, classifier, storage)
+    assert not changed.classify_one("m1", True).from_cache
+    assert changed.classify_one("m2", True).category_id == "BANK"
+    assert storage.correction_examples(provider.account, "shop@x.com") == [("Sale", "BANK")]
+    assert not storage.correction_examples("other@example.invalid", "shop@x.com")
 
 
 def test_sort_adds_labels_without_archiving(tmp_path):

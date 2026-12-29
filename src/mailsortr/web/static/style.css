@@ -1,3 +1,7 @@
+.priority-CRITICAL { color: var(--bad); font-weight: 700; }
+.priority-IMPORTANT { color: var(--warn); font-weight: 600; }
+.priority-LOW { color: var(--muted); }
+
 :root {
   --bg: #fcfaf6;
   --side: #f1eee8;

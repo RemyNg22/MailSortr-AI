@@ -12,42 +12,75 @@ llm:
   base_url: http://127.0.0.1:11434
   timeout_seconds: 300
 
-# Between 2 and 15 categories.
+# Between 2 and 30 categories.
 # archive: true lets MailSortr remove matching emails from the inbox.
+# Optional include and exclude fields accept examples (up to 200 characters each).
 categories:
-  - id: BANK
-    name: Banking
-    description: Bank accounts, cards, transfers, statements, loans, insurance.
-    archive: false
-  - id: BILLS
-    name: Bills
-    description: Utility, phone and internet bills, paid subscriptions.
-    archive: false
-  - id: ORDERS
-    name: Orders
-    description: Purchases, receipts, parcel tracking, deliveries, returns.
-    archive: false
-  - id: ADMIN
-    name: Admin
-    description: Taxes, health, housing, official documents, appointments.
-    archive: false
-  - id: WORK
-    name: Work
-    description: Job offers, recruiters, employer, professional clients, training.
-    archive: false
-  - id: ACCOUNTS
-    name: Accounts
-    description: Security alerts, verification codes, automatic tool notifications.
-    archive: false
-  - id: SOCIAL
-    name: Social
-    description: Notifications from social networks and community platforms.
-    archive: true
-  - id: NEWS
-    name: Newsletters
-    description: Newsletters, press, editorial content without a commercial offer.
-    archive: true
-  - id: PROMO
-    name: Promotions
-    description: Sales, discounts, marketing offers, cold outreach.
-    archive: true
+- id: BANK
+  name: Banking
+  description: Bank accounts, cards, transfers, statements and loans. Exclude advertising.
+  archive: false
+- id: BILLS
+  name: Bills
+  description: All invoices including purchases, utilities, paid subscriptions and payment reminders.
+  archive: false
+- id: RDV
+  name: Appointments
+  description: Appointment confirmations, reminders, changes and cancellations.
+  archive: false
+- id: INSURANCE
+  name: Insurance
+  description: Policies, certificates and claims. Exclude promotions.
+  archive: false
+- id: HEALTH
+  name: Health
+  description: Medical results, prescriptions and healthcare reimbursements.
+  archive: false
+- id: JOBS
+  name: Jobs
+  description: Vacancies, job alerts, recruiting and applications.
+  archive: false
+- id: HOUSING
+  name: Housing
+  description: Rent, leases, landlords and property management.
+  archive: false
+- id: TRAVEL
+  name: Travel
+  description: Transport tickets, travel and accommodation bookings.
+  archive: false
+- id: MARKET
+  name: Classifieds
+  description: Peer-to-peer listings, buyer and seller messages on Leboncoin or Vinted.
+  archive: false
+- id: PERSONAL
+  name: Personal
+  description: Private correspondence with friends and family.
+  archive: false
+- id: ORDERS
+  name: Orders
+  description: Purchases, receipts, parcel tracking, deliveries, returns.
+  archive: false
+- id: ADMIN
+  name: Admin
+  description: Taxes, government services and official documents.
+  archive: false
+- id: WORK
+  name: Work
+  description: Employer, colleagues, clients, business projects and training.
+  archive: false
+- id: ACCOUNTS
+  name: Accounts and security
+  description: Security alerts, verification codes, automatic tool notifications.
+  archive: false
+- id: SOCIAL
+  name: Social
+  description: Notifications from social networks and community platforms.
+  archive: true
+- id: NEWS
+  name: Newsletters
+  description: Newsletters, press, editorial content without a commercial offer.
+  archive: true
+- id: PROMO
+  name: Promotions
+  description: Sales, discounts, marketing offers, cold outreach.
+  archive: true
