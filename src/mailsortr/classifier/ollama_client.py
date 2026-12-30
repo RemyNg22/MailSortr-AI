@@ -19,7 +19,7 @@ from mailsortr.classifier.prompt import (
     parse_answer,
 )
 from mailsortr.config import Category, LLMConfig
-from mailsortr.classifier.signals import candidate, guard, resolve_conflict
+from mailsortr.classifier.signals import candidate, direct_decision, guard, resolve_conflict
 
 CONNECT_TIMEOUT = 10      # seconds to reach Ollama / secondes pour joindre Ollama
 PULL_READ_TIMEOUT = 120   # max silence during a download / silence maximal pendant un téléchargement
@@ -125,6 +125,17 @@ class OllamaClient:
         models = response.json().get("models") or []
         return [str(m.get("name") or m.get("model")) for m in models]
 
+    def running_model(self) -> dict:
+        try:
+            response = self._request("GET", "/api/ps", timeout=CONNECT_TIMEOUT)
+            if response.ok:
+                for model in response.json().get("models", []):
+                    if _normalize(model.get("name") or model.get("model", "")) == _normalize(self.model):
+                        return model
+        except (OllamaError, requests.RequestException, ValueError):
+            pass
+        return {}
+
     def has_model(self, name: str | None = None) -> bool:
         wanted = _normalize(name or self.model)
         return any(_normalize(installed) == wanted for installed in self.list_models())
@@ -188,7 +199,11 @@ class OllamaClient:
                                     has_unsubscribe).category
 
     def classify_result(self, categories, sender, subject, body, gmail_category=None,
-                        has_unsubscribe=False, examples=()) -> Decision:
+                        has_unsubscribe=False, examples=(), *, ai_only=False) -> Decision:
+        if not ai_only:
+            direct = direct_decision(categories, subject, body, gmail_category, has_unsubscribe, examples)
+            if direct:
+                return direct
         system = build_system_prompt(categories)
         content = build_user_message(sender, subject, body, gmail_category, has_unsubscribe)
         if examples:

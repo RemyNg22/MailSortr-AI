@@ -2,12 +2,56 @@
 import re
 import unicodedata
 
-from .prompt import Decision, PROTECTED
+from .prompt import Decision, PROTECTED, standard_category
 
 
 def normalize(text):
     return "".join(c for c in unicodedata.normalize("NFD", text.casefold())
                    if not unicodedata.combining(c)).replace("’", "'")
+
+
+# Defaults saved before the category update. / Anciennes descriptions standard.
+_LEGACY = {
+    ("BANK", "Banking", "Bank accounts, cards, transfers, statements, loans, insurance."),
+    ("BANK", "Banque", "Comptes bancaires, cartes, virements, relevés, crédits, assurances."),
+    ("BILLS", "Bills", "Utility, phone and internet bills, paid subscriptions."),
+    ("BILLS", "Factures", "Factures d'énergie, de téléphone et d'internet, abonnements payants."),
+    ("ADMIN", "Admin", "Taxes, health, housing, official documents, appointments."),
+    ("ADMIN", "Administratif", "Impôts, santé, logement, documents officiels, rendez-vous."),
+    ("WORK", "Work", "Job offers, recruiters, employer, professional clients, training."),
+    ("WORK", "Travail", "Offres d'emploi, recruteurs, employeur, clients professionnels, formations."),
+    ("ACCOUNTS", "Accounts", "Security alerts, verification codes, automatic tool notifications."),
+    ("ACCOUNTS", "Comptes", "Alertes de sécurité, codes de vérification, notifications automatiques d'outils."),
+}
+
+_CLEAR_SUBJECTS = {
+    "RDV": r"confirmation de votre (?:rdv|rendez[ -]vous)|(?:your )?appointment (?:is )?confirmed",
+    "BILLS": r"(?:votre )?facture(?: (?:edf|amazon|orange|sfr|free|apple))? (?:est )?disponible|(?:your )?invoice (?:is )?(?:ready|available)",
+    "ORDERS": r"votre (?:commande|colis) (?:a ete |est )?expediee?|your (?:order|parcel) has shipped",
+}
+
+
+def direct_decision(categories, subject, body, hint, unsubscribe, examples):
+    """Only routine confirmations. / Uniquement les confirmations sans ambiguïté."""
+    if examples or unsubscribe or (hint or "").upper() not in {
+        "", "NONE", "PRIMARY", "UPDATES", "CATEGORY_PERSONAL", "CATEGORY_UPDATES"
+    }:
+        return None
+    text = normalize(subject or "").strip().rstrip(".!")
+    key = next((k for k, pattern in _CLEAR_SUBJECTS.items() if re.fullmatch(pattern, text)), None)
+    if not key:
+        return None
+    # A separate instruction or deadline needs context. / Une échéance nécessite le contexte.
+    content = normalize(body or "").strip().rstrip(".!")
+    if content and content != text:
+        return None
+    for c in categories:
+        legacy = (c.id, c.name, c.description) in _LEGACY and not (c.include or c.exclude)
+        if c.id != "UNSURE" and not (standard_category(c) or legacy):
+            return None
+    if any(c.id == key and not c.archive for c in categories):
+        return Decision(key)
+    return None
 
 
 def candidate(sender, subject, hint, unsubscribe):

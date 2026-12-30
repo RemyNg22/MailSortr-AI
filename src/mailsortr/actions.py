@@ -107,7 +107,7 @@ class Sorter:
         self._categories = {c.id: c for c in config.all_categories}
         # Version the inference rules, not the Gmail label prefix.
         # Versionner les règles de classement indépendamment du préfixe Gmail.
-        rules = ("v2", classifier.model, config.categories)
+        rules = ("v3", classifier.model, config.categories)
         self.rules = hashlib.sha256(repr(rules).encode()).hexdigest()
 
     # Helpers / Outils

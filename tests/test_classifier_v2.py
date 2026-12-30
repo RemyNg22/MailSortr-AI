@@ -3,7 +3,7 @@ import sqlite3
 from unittest.mock import Mock
 
 import pytest
-from benchmark_classifier import cases, evaluate
+from mailsortr.benchmark import cases, evaluate
 
 from mailsortr.classifier.ollama_client import OllamaClient
 from mailsortr.classifier.prompt import Decision, build_system_prompt
@@ -25,7 +25,7 @@ def test_conflicting_clues_trigger_targeted_review(subject, wrong, right):
     client._chat = Mock(side_effect=[json.dumps(dict(category=c, importance="NORMAL"))
                                      for c in (wrong, right)])
     result = client.classify_result(parse_config(default_config("fr")).all_categories,
-                                    "demo@example.invalid", subject, "")
+                                    "demo@example.invalid", subject, "More details")
     assert result.category == right
     assert f"against {right}" in client._chat.call_args.args[0]["messages"][0]["content"]
 

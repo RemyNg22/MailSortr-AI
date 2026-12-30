@@ -365,6 +365,7 @@ def cmd_selfcheck(args) -> int:
 # Entry point / Point d'entrée
 
 def build_parser() -> argparse.ArgumentParser:
+    from mailsortr import benchmark
     parser = argparse.ArgumentParser(
         prog="mailsortr",
         description="Sort and label your Gmail with a local AI (Ollama).",
@@ -372,6 +373,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"MailSortr AI {__version__}")
     parser.add_argument("--config", help="path to config.yaml (default: your user config folder)")
     sub = parser.add_subparsers(dest="command")
+
+    p = sub.add_parser("benchmark", help="measure local classification on synthetic messages")
+    p.add_argument("--model", required=True, help="installed Ollama model")
+    p.add_argument("--language", choices=("fr", "en"), default="en")
+    p.add_argument("--start", type=int, default=0)
+    p.add_argument("--limit", type=int, default=3)
+    p.add_argument("--ai-only", action="store_true", help="bypass direct classification")
+    p.add_argument("--json", action="store_true", help="print a machine-readable report")
+    p.set_defaults(func=benchmark.run)
 
     p = sub.add_parser("init", help="create the default configuration")
     p.add_argument("--language", choices=("en", "fr"), default="en")
