@@ -54,6 +54,45 @@ def test_placement(vram, expected):
     assert benchmark.placement({"size": 100, "size_vram": vram})["placement"] == expected
 
 
+@pytest.mark.parametrize("mode,elapsed,expected", [
+    ("auto", 2, 2), ("auto", 15, 1), ("fast", 2, 1), ("balanced", 20, 2), ("precision", 20, 2),
+])
+def test_mode_conflict_policy(mode, elapsed, expected, monkeypatch):
+    from mailsortr.classifier import ollama_client
+
+    client = OllamaClient(LLMConfig(mode=mode))
+    client._chat = Mock(return_value='{"category":"ADMIN","importance":"NORMAL"}')
+    monkeypatch.setattr(ollama_client, "time", Mock(monotonic=Mock(side_effect=[0, elapsed])))
+    categories = parse_config(default_config("en")).all_categories
+    result = client.classify_result(categories, "", "Appointment confirmed", "See details.")
+    assert result.category == "RDV"
+    assert client._chat.call_count == expected
+    system = client._chat.call_args.args[0]["messages"][0]["content"]
+    assert (categories[0].description in system) == (mode == "precision")
+
+
+def test_suggestions_use_memory_and_measured_speed():
+    gib = 2**30
+    installed = [{"name": "small", "size": gib}, {"name": "large", "size": 6*gib},
+                 {"name": "embed-only", "size": 2*gib}]
+    gpu = {"placement": "GPU"}
+    assert benchmark.recommend(installed, 16*gib, "large", gpu, 3) == "large"
+    assert benchmark.recommend(installed, 16*gib, "large", gpu, 35) == "small"
+    assert benchmark.recommend([], 4*gib, "large", {}) == "qwen3:1.7b"
+
+
+def test_mode_round_trip():
+    from mailsortr.config import config_to_dict, ConfigError
+
+    data = default_config("fr")
+    assert parse_config(data).llm.mode == "auto"
+    data["llm"]["mode"] = "precision"
+    assert config_to_dict(parse_config(data))["llm"]["mode"] == "precision"
+    data["llm"]["mode"] = "other"
+    with pytest.raises(ConfigError):
+        parse_config(data)
+
+
 def test_legacy_descriptions_do_not_disable_shortcuts():
     raw = default_config("fr")
     bank = next(c for c in raw["categories"] if c["id"] == "BANK")

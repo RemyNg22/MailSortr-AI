@@ -56,14 +56,14 @@ def build_schema(categories: Sequence[Category]) -> dict:
     }
 
 
-def build_system_prompt(categories: Sequence[Category]) -> str:
+def build_system_prompt(categories: Sequence[Category], *, detailed=False) -> str:
     """Returns the instructions for the AI. `categories` must include the fallback.
     Retourne les instructions pour l'IA. `categories` doit inclure la catégorie de repli.
     """
     listing = []
     for c in categories:
         entry = f"{c.id}={c.name}"
-        if not standard_category(c):
+        if detailed or not standard_category(c):
             entry += f": {c.description}"
         if c.include:
             entry += f" Include: {c.include}."

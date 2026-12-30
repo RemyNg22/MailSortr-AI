@@ -118,6 +118,54 @@ def evaluate(client, start_index, limit, *, language="fr", ai_only=False, rows=N
     return counts
 
 
+def recommend(models, ram, current, runtime, seconds=None):
+    """Prefer a small installed chat model. / Privilégier un modèle local adapté."""
+    budget = min((ram or 8 * 2**30) * 0.4, 4 * 2**30)
+    if runtime.get("placement") == "GPU" and (seconds is None or seconds < 15):
+        return current
+    candidates = []
+    for model in models:
+        name = model.get("name") or model.get("model")
+        size = model.get("size") or 0
+        if not name or not size or "embed" in name.lower() or "cloud" in name.lower():
+            continue
+        if seconds is not None and seconds >= 15 and name == current:
+            continue
+        if size <= budget:
+            candidates.append((size, name))
+    if candidates:
+        return max(candidates)[1]
+    return "qwen3:1.7b" if budget < 2 * 2**30 or (seconds or 0) >= 15 else "qwen3:4b"
+
+
+def quick_test(client, language, ctx):
+    # Same inputs on every machine. / Mêmes exemples sur chaque machine.
+    config = parse_config(default_config(language))
+    samples = list(cases())
+    inputs = [samples[i] for i in (0, 10, 81)]
+    correct = importance = 0
+    durations = []
+    ctx.progress(0, len(inputs))
+    for expected, priority, subject in inputs:
+        if ctx.cancelled():
+            return {"cancelled": True}
+        started = time.monotonic()
+        result = client.classify_result(config.all_categories, "demo@example.invalid", subject, "",
+                                        ai_only=True)
+        durations.append(time.monotonic() - started)
+        correct += result.category == expected
+        importance += result.importance == priority
+        ctx.progress(len(durations), len(inputs))
+    if ctx.cancelled():
+        return {"cancelled": True}
+    runtime = placement(client.running_model())
+    mean = sum(durations) / len(inputs)
+    return dict(model=client.model, mode=client.mode, total=len(inputs), correct=correct,
+                importance=importance, mean=mean, first=durations[0], runtime=runtime,
+                suggestion=recommend(client.installed_models(), hardware().get("ram_bytes"),
+                                     client.model, runtime, mean))
+
+
 def run(args):
     samples = len(list(cases()))
     if args.start < 0 or args.start >= samples or args.limit < 1:

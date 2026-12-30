@@ -9,6 +9,7 @@ from platformdirs import user_config_path
 
 APP_NAME = "mailsortr"
 MAX_CATEGORIES = 30
+MODES = ("auto", "fast", "balanced", "precision")
 MIN_CATEGORIES = 2
 FALLBACK_ID = "UNSURE"
 LANGUAGES = ("en", "fr")
@@ -41,6 +42,7 @@ class LLMConfig:
     model: str = "qwen3:4b"          # any model available through Ollama / tout modèle disponible via Ollama
     base_url: str = DEFAULT_OLLAMA_URL
     timeout_seconds: int = 300
+    mode: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -118,7 +120,9 @@ def _parse_llm(raw: object) -> LLMConfig:
         "llm.timeout_seconds must be an integer between 10 and 3600",
     )
 
-    return LLMConfig(model, base_url, timeout)
+    mode = raw.get("mode", "auto")
+    _require(mode in MODES, f"llm.mode must be one of {MODES}")
+    return LLMConfig(model, base_url, timeout, mode)
 
 
 def parse_config(data: object) -> AppConfig:
@@ -198,6 +202,7 @@ def config_to_dict(config: AppConfig) -> dict:
             "model": config.llm.model,
             "base_url": config.llm.base_url,
             "timeout_seconds": config.llm.timeout_seconds,
+            "mode": config.llm.mode,
         },
         "categories": [
             {"id": c.id, "name": c.name, "description": c.description, "archive": c.archive,

@@ -160,6 +160,7 @@ function updateProgress(job) {
     text += ` ${job.done}/${job.total}`;
     if (job.done > progressStart.initial && job.done < job.total) {
       const perItem = (Date.now() - progressStart.time) / 1000 / (job.done - progressStart.initial);
+      if (job.kind === "sort") text += " · " + t("perf.speed", { seconds: secondsText(perItem) });
       text += ` · ${t("progress.eta", { time: formatDuration(perItem * (job.total - job.done)) })}`;
     }
   }
@@ -171,6 +172,7 @@ function updateProgress(job) {
     : job.kind === "sort" ? t("scan.pause")
     : job.kind === "authorize" ? t("progress.cancel") : t("progress.stop");
   $("progress-hint").textContent = job.kind === "authorize" ? t("login.hint")
+    : job.kind === "benchmark" ? t("perf.stopHint")
     : job.kind === "sort" ? t("scan.hint") : t("progress.keepOpen");
 }
 
@@ -226,12 +228,18 @@ async function afterJob(job) {
     const message = {
       sort: t("scan.stopped"), authorize: job.result?.timeout ? t("login.timeout") : t("login.cancelled"),
       pull: t("pull.stopped"), undo: t("undo.stopped"),
+      benchmark: t("perf.stopped"),
     };
     showBanner(message[job.kind] || t("job.cancelled"), "info");
   }
 
   const result = job.result || {};
   switch (job.kind) {
+    case "benchmark":
+      if (job.state === "done") lastBenchmark = result;
+      renderPerformance();
+      if (activeTab === "models") await loadDiagnostic();
+      return;
     case "sort":
       await loadProposals();
       if (job.state === "done" && result.count === 0 && !result.failed) {
@@ -460,7 +468,7 @@ async function pullFromModels() {
   await pullModel(name);
 }
 
-async function useModel(model) {
+async function useModel(model, mode) {
   if (!model) return;
   try {
     const { config } = await api("/api/config");
@@ -469,6 +477,7 @@ async function useModel(model) {
       return;
     }
     config.llm.model = model;
+    if (mode) config.llm.mode = mode;
     await api("/api/config", { method: "PUT", json: config });
   } catch (error) {
     handleError(error);
@@ -479,17 +488,83 @@ async function useModel(model) {
   await loadProposals();
 }
 
+let diagnostic = null;
+let lastBenchmark = null;
+let modelSelection = "";
+
+function secondsText(seconds) {
+  return seconds.toLocaleString(lang, { maximumFractionDigits: 2 }) + " s";
+}
+
+function runtimeText(runtime) {
+  if (!runtime || runtime.placement === "unknown") return t("perf.unknown");
+  return t("perf.memory", { device: runtime.placement,
+    gpu: (runtime.gpu_bytes / 2 ** 30).toLocaleString(lang, { maximumFractionDigits: 2 }),
+    total: (runtime.model_bytes / 2 ** 30).toLocaleString(lang, { maximumFractionDigits: 2 }) });
+}
+
+function renderPerformance() {
+  const model = $("models-installed").value;
+  const mode = $("model-mode").value;
+  $("mode-help").textContent = model ? t(`perf.${mode}Help`) : "";
+  $("benchmark-controls").hidden = !model || model.toLowerCase().includes("cloud");
+  const result = lastBenchmark;
+  $("benchmark-result").hidden = !result;
+  if (result) {
+    $("tested-model").textContent = [t("perf.last"), result.model, t(`perf.${result.mode}`),
+      runtimeText(result.runtime)].join(" · ");
+    $("benchmark-mean").textContent = secondsText(result.mean);
+    $("benchmark-categories").textContent = result.correct + "/" + result.total;
+    $("benchmark-importance").textContent = result.importance + "/" + result.total;
+  }
+  if (!diagnostic) return;
+  const hw = diagnostic.hardware;
+  $("machine").textContent = [hw.cpu || hw.os, hw.ram_bytes && t("perf.ram", {
+    ram: Math.round(hw.ram_bytes / 2 ** 30) }), ...(hw.adapters || [])].filter(Boolean).join(" · ");
+  $("placement").textContent = appState.ollama.model + " · " + runtimeText(diagnostic.runtime);
+  const suggestion = result?.suggestion || diagnostic.suggestion;
+  $("recommendation").textContent = t("perf.suggest", { model: suggestion });
+  const available = appState.ollama.installed_models.includes(suggestion);
+  const action = $("try-suggestion");
+  action.hidden = model === suggestion;
+  action.textContent = t(available ? "perf.select" : "perf.prepare");
+  action.onclick = () => {
+    if (available) {
+      $("models-installed").value = suggestion;
+      renderPerformance();
+    } else {
+      $("models-name").value = suggestion;
+      $("models-name").focus();
+    }
+  };
+}
+
+async function loadDiagnostic() {
+  try {
+    diagnostic = await api("/api/models/diagnostic");
+    renderPerformance();
+  } catch (error) { handleError(error); }
+}
+
 function renderModels() {
   const s = appState;
   if (!s) return;
   const installed = s.ollama.installed_models;
-  $("models-current").textContent = t("models.current", { model: s.ollama.model });
-  $("models-installed").replaceChildren(
-    ...installed.map((name) => new Option(name, name, false, name === s.ollama.model)),
-  );
+  const mode = s.ollama.mode || "auto";
+  $("models-current").textContent = t("models.current", { model: s.ollama.model }) + " · " + t(`perf.${mode}`);
+  const version = JSON.stringify([installed, s.ollama.model, mode]);
+  if (modelSelection !== version) {
+    modelSelection = version;
+    $("models-installed").replaceChildren(
+      ...installed.map((name) => new Option(name, name, false, name === s.ollama.model)),
+    );
+    $("model-mode").value = mode;
+  }
   $("models-installed-row").hidden = installed.length === 0;
   $("models-empty").hidden = installed.length > 0;
   $("models-empty").textContent = s.ollama.running ? t("models.empty") : t("setup.ollama.down");
+  renderPerformance();
+  if (activeTab === "models") loadDiagnostic();
 }
 
 function openReplacement() {
@@ -1357,6 +1432,7 @@ async function loadPreferences() {
 
 function selectTab(name) {
   activeTab = name;
+  if (name === "models") loadDiagnostic();
   $("filter-row").hidden = !["history", "home"].includes(name);
   document.querySelectorAll(".tab").forEach(tab => {
     const selected = tab.dataset.tab === name;
@@ -1418,7 +1494,16 @@ function wire() {
   });
   $("setup-pull").addEventListener("click", () => pullModel(appState.ollama.model));
   $("setup-use").addEventListener("click", () => useModel($("setup-installed").value));
-  $("models-use").addEventListener("click", () => useModel($("models-installed").value));
+  $("models-installed").classList.add("needs-idle");
+  $("models-installed").onchange = $("model-mode").onchange = renderPerformance;
+  $("models-use").addEventListener("click", () => useModel($("models-installed").value, $("model-mode").value));
+  $("benchmark").onclick = async () => {
+    lastBenchmark = null;
+    renderPerformance();
+    await afterJob(await startJob("/api/models/benchmark", {
+      model: $("models-installed").value, mode: $("model-mode").value, language: lang,
+    }));
+  };
   $("models-pull").addEventListener("click", pullFromModels);
   for (const name of SUGGESTED_MODELS) {
     const option = document.createElement("option");

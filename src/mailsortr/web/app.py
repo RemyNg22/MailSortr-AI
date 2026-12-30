@@ -13,13 +13,15 @@ import re
 import secrets
 import tempfile
 import threading
+from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
-from mailsortr import __version__
+from mailsortr import __version__, benchmark
 from mailsortr.actions import BusyError, Proposal, Sorter, can_archive
 from mailsortr.classifier.prompt import PROTECTED
 from mailsortr.classifier.ollama_client import OllamaClient, OllamaError
@@ -27,6 +29,7 @@ from mailsortr.config import (
     AppConfig,
     ConfigError,
     LLMConfig,
+    MODES,
     config_to_dict,
     default_config_path,
     load_config,
@@ -339,6 +342,7 @@ def create_app(state: AppState | None = None) -> Flask:
         client = state.classifier_factory(llm)
         ollama = {
             "running": False, "version": None, "model": llm.model,
+            "mode": llm.mode,
             "model_installed": False, "installed_models": [],
         }
         try:
@@ -395,6 +399,37 @@ def create_app(state: AppState | None = None) -> Flask:
         return jsonify(config=config_to_dict(config))
 
     # AI models / Modèles d'IA
+
+    hardware = lru_cache(maxsize=1)(benchmark.hardware)
+
+    @app.get("/api/models/diagnostic")
+    def diagnostic():
+        llm = state.llm_config()
+        client = state.classifier_factory(llm)
+        system = hardware()
+        try:
+            models = client.installed_models()
+            runtime = benchmark.placement(client.running_model())
+        except OllamaError:
+            models, runtime = [], {"placement": "unknown"}
+        return jsonify(hardware=system, runtime=runtime,
+                       suggestion=benchmark.recommend(models, system.get("ram_bytes"), llm.model, runtime))
+
+    @app.post("/api/models/benchmark")
+    def test_performance():
+        ensure_idle()
+        body = _body()
+        llm = state.llm_config()
+        model = body.get("model", llm.model)
+        mode = body.get("mode", llm.mode)
+        language = body.get("language", "en")
+        if (not isinstance(model, str) or not model or "cloud" in model.lower()
+                or mode not in MODES or language not in ("fr", "en")):
+            raise ValueError("Choose a local model, mode and language.")
+        client = state.classifier_factory(replace(llm, model=model, mode=mode))
+        if not client.has_model():
+            raise ValueError("Choose an installed model.")
+        return start("benchmark", lambda ctx: benchmark.quick_test(client, language, ctx))
 
     @app.get("/api/models")
     def list_models():

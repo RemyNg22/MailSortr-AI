@@ -9,6 +9,7 @@ simulate: true          # true = show what would happen, change nothing
 # The AI runs on your computer through Ollama. Pick any model you have downloaded.
 llm:
   model: qwen3:4b
+  mode: auto           # auto, fast, balanced or precision
   base_url: http://127.0.0.1:11434
   timeout_seconds: 300
 

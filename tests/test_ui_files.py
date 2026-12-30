@@ -33,7 +33,8 @@ def test_every_key_used_by_the_page_exists():
         "auth", "busy", "config", "invalid", "provider", "ollama", "internal",
         "http", "forbidden", "network",
     )}
-    used |= {f"job.{k}" for k in ("sort", "apply", "mark_read", "undo", "pull", "authorize")}
+    used |= {f"job.{k}" for k in ("sort", "apply", "mark_read", "undo", "pull", "authorize", "benchmark")}
+    used |= {f"perf.{mode}Help" for mode in ("auto", "fast", "balanced", "precision")}
     used |= {f"mode.{m}" for m in ("sort", "sort_archive", "mark_read")}
     used |= {f"runstatus.{s}" for s in ("RUNNING", "FINISHED", "CANCELLED", "INTERRUPTED", "FAILED")}
     used |= {f"actionstatus.{s}" for s in ("PENDING", "DONE", "FAILED", "SIMULATED", "UNDONE")}

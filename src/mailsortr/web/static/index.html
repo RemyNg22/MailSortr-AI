@@ -484,7 +484,36 @@
         <p id="models-empty" hidden></p>
         <div id="models-installed-row" class="row" hidden>
           <label><span data-i18n="models.installed"></span> <select id="models-installed"></select></label>
+          <label><span data-i18n="perf.mode"></span>
+            <select id="model-mode" class="needs-idle">
+              <option value="auto" data-i18n="perf.auto"></option>
+              <option value="fast" data-i18n="perf.fast"></option>
+              <option value="balanced" data-i18n="perf.balanced"></option>
+              <option value="precision" data-i18n="perf.precision"></option>
+            </select>
+          </label>
           <button id="models-use" class="primary needs-idle" data-i18n="models.use"></button>
+        </div>
+        <p id="mode-help" class="hint"></p>
+      </div>
+
+      <div class="card" id="performance">
+        <h3 data-i18n="perf.title"></h3>
+        <p id="machine"></p>
+        <p id="placement" class="hint"></p>
+        <p id="recommendation"></p>
+        <button id="try-suggestion" class="link needs-idle" hidden></button>
+        <div id="benchmark-controls" hidden>
+          <p class="hint" data-i18n="perf.help"></p>
+          <button id="benchmark" class="needs-idle" data-i18n="perf.test"></button>
+        </div>
+        <div id="benchmark-result" aria-live="polite" hidden>
+          <p id="tested-model"></p>
+          <div class="metrics">
+            <div><strong id="benchmark-mean"></strong><span data-i18n="perf.mean"></span></div>
+            <div><strong id="benchmark-categories"></strong><span data-i18n="review.category"></span></div>
+            <div><strong id="benchmark-importance"></strong><span data-i18n="priority.title"></span></div>
+          </div>
         </div>
       </div>
 

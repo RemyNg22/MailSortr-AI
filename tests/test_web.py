@@ -246,6 +246,61 @@ def test_project_deleted_job(api, monkeypatch):
     assert api.job()["error_code"] == "project_deleted"
 
 
+def test_model_diagnostic_and_benchmark_do_not_change_settings(api, monkeypatch):
+    from mailsortr import benchmark
+    from mailsortr.classifier.prompt import Decision
+
+    calls = []
+
+    class Local(FakeOllama):
+        def __init__(self, config):
+            super().__init__()
+            self.model, self.mode = config.model, config.mode
+
+        def installed_models(self):
+            return [{"name": "small", "size": 2**30}]
+
+        def running_model(self):
+            return {"size": 200, "size_vram": 100}
+
+        def classify_result(self, categories, sender, subject, body, *, ai_only):
+            assert ai_only and sender.endswith(".invalid") and not body
+            calls.append(subject)
+            return Decision("RDV")
+
+    api.state.classifier_factory = Local
+    monkeypatch.setattr(benchmark, "hardware", lambda: {"ram_bytes": 8 * 2**30})
+    before = api.get("/api/config").get_json()
+    diag = api.get("/api/models/diagnostic").get_json()
+    assert diag["runtime"]["placement"] == "CPU/GPU"
+    assert diag["suggestion"] == "small"
+    url = "/api/models/benchmark"
+    assert api.post(url, {"model": "demo:cloud"}).status_code == 400
+    assert api.post(url, {"mode": "other"}).status_code == 400
+    assert api.post(url, {"model": "small", "mode": "fast", "language": "fr"}).status_code == 202
+    job = api.job()
+    assert job["state"] == "done" and job["done"] == job["total"] == len(calls) == 3
+    assert job["result"]["correct"] == 1
+    assert job["result"]["mode"] == "fast" and job["result"]["model"] == "small"
+    assert api.get("/api/config").get_json() == before
+    assert api.state._provider is None
+
+
+def test_benchmark_cancel(api, monkeypatch):
+    from mailsortr.classifier.prompt import Decision
+
+    def stop(*args, **kwargs):
+        api.state.jobs.cancel()
+        return Decision("RDV")
+
+    ai = FakeOllama()
+    ai.classify_result = stop
+    api.state.classifier_factory = lambda llm: ai
+    assert api.post("/api/models/benchmark").status_code == 202
+    job = api.job()
+    assert job["state"] == "cancelled" and job["done"] == 1
+
+
 def test_model_download_reports_progress(api):
     assert api.post("/api/models/pull", {"model": "x:1b"}).status_code == 202
     job = api.job()

@@ -1,3 +1,11 @@
+#tab-models { overflow-wrap: anywhere; }
+#models-installed-row select, #models-installed-row label { max-width: 100%; }
+#models-installed-row select { display: block; margin-top: 6px; }
+#models-installed-row { align-items: flex-end; }
+#performance .metrics { flex-wrap: wrap; gap: 16px; }
+#recommendation { color: var(--accent); font-weight: 600; margin-bottom: 4px; }
+#benchmark-controls { margin-top: 20px; }
+
 .priority-CRITICAL { color: var(--bad); font-weight: 700; }
 .priority-IMPORTANT { color: var(--warn); font-weight: 600; }
 .priority-LOW { color: var(--muted); }
