@@ -22,7 +22,10 @@ def db(tmp_path):
 
 
 def test_dashboard_counts_completed_emails_only(db):
-    assert db.dashboard() == {"sorted": 0, "archived": 0, "daily": {}, "recent": []}
+    assert db.dashboard() == {
+        "sorted": 0, "archived": 0, "daily": {}, "recent": [],
+        "accounts": {}, "categories": {}, "scans": {},
+    }
     run = db.start_run(ACCOUNT, "sort_archive", False)
     for action in (LABEL, ARCHIVE):
         db.complete_action(db.record_action(run, ACCOUNT, "m1", action))
@@ -126,3 +129,29 @@ def test_purge_removes_everything(db):
     db.purge_history()
     assert db.list_runs() == []
     assert db.get_classification(ACCOUNT, "m1") is None
+
+
+def test_dashboard_multiple_accounts_and_priorities(db):
+    other = "second@example.com"
+    for address, category in [(ACCOUNT, "OLD"), (ACCOUNT, "CUSTOM"), (other, "BANK")]:
+        run = db.start_run(address, "sort", False)
+        for _ in range(2):
+            db.complete_action(db.record_action(run, address, "same", LABEL, category))
+        db.finish_run(run)
+    with db._connect() as conn:
+        conn.execute("INSERT INTO scans(account, options, listed) VALUES (?, '{}', 1)", (ACCOUNT,))
+        conn.executemany(
+            "INSERT INTO scan_items VALUES (?, ?, ?, ?)",
+            [(ACCOUNT, mid, "ready", '{"importance":"' + level + '"}') for mid, level in
+             [("same", "IMPORTANT"), ("a", "IMPORTANT"), ("b", "CRITICAL")]]
+            + [(ACCOUNT, "c", "ready", "{}"), (ACCOUNT, "d", "pending", None)],
+        )
+    summary = db.dashboard()
+    assert summary["categories"] == {"CUSTOM": 1, "BANK": 1}
+    assert summary["sorted"] == 2
+    assert summary["accounts"][ACCOUNT]["sorted"] == 1
+    scan = summary["scans"][ACCOUNT]
+    assert (scan["ready"], scan["critical"], scan["important"]) == (3, 1, 1)
+    assert (scan["done"], scan["total"]) == (4, 5)
+    assert db.dashboard(other)["scans"] == {}
+    assert db.dashboard(other)["categories"] == {"BANK": 1}

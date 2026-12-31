@@ -275,16 +275,30 @@
       <div class="metrics">
         <div><strong id="sorted">—</strong><span data-i18n="home.sorted"></span></div>
         <div><strong id="archived">—</strong><span data-i18n="home.archived"></span></div>
-        <div><strong id="category-count">—</strong><span data-i18n="tab.categories"></span></div>
+        <div><strong id="pending-count">—</strong><span id="pending-link"></span></div>
+      </div>
+      <div id="priorities" class="heading" hidden>
+        <h3 data-i18n="home.priorities"></h3>
+        <div id="priority-links"></div>
+      </div>
+      <p id="welcome" class="hint" hidden></p>
+      <div id="overview-boxes" hidden>
+        <h3 data-i18n="tab.accounts"></h3>
+        <div id="box-stats"></div>
       </div>
       <div class="heading">
         <h3 id="activity" data-i18n="home.activity"></h3>
         <select id="period" aria-labelledby="activity">
           <option value="7" data-i18n="home.week"></option>
           <option value="30" data-i18n="home.month"></option>
+          <option value="90" data-i18n="home.quarter"></option>
         </select>
       </div>
       <div id="chart"></div>
+      <div id="distribution" hidden>
+        <h3 data-i18n="home.distribution"></h3>
+        <div id="category-stats"></div>
+      </div>
       <div class="heading">
         <h3 data-i18n="home.recent"></h3>
         <button class="link" id="go-history" data-i18n="home.more"></button>

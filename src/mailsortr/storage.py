@@ -262,17 +262,49 @@ class Storage:
     def dashboard(self, account=None) -> dict:
         """Local activity across all runs. / Activité locale de tout l'historique."""
         with self._connect() as db:
-            totals = db.execute("""
-                SELECT COUNT(DISTINCT CASE WHEN action_type='LABEL' THEN actions.account || char(0) || gmail_id END),
-                       COUNT(DISTINCT CASE WHEN action_type='ARCHIVE' THEN actions.account || char(0) || gmail_id END)
-                FROM actions JOIN runs ON runs.id = actions.run_id
-                WHERE (? IS NULL OR runs.account=?) AND actions.status='DONE' AND runs.simulate=0
-            """, (account, account)).fetchone()
+            counts = db.execute("""
+                SELECT account, action_type, category_id, COUNT(*) AS n FROM actions
+                WHERE id IN (
+                    SELECT MAX(a.id) FROM actions a JOIN runs r ON r.id=a.run_id
+                    WHERE (? IS NULL OR a.account=?) AND a.status='DONE' AND r.simulate=0
+                      AND a.action_type IN ('LABEL', 'ARCHIVE')
+                    GROUP BY a.account, a.gmail_id, a.action_type
+                ) GROUP BY account, action_type, category_id
+            """, (account, account))
+            boxes = {}
+            categories = {}
+            for address, action, category, n in counts:
+                box = boxes.setdefault(address, {"sorted": 0, "archived": 0})
+                if action == "LABEL":
+                    box["sorted"] += n
+                    key = category or "UNSURE"
+                    categories[key] = categories.get(key, 0) + n
+                else:
+                    box["archived"] += n
+
+            scans = db.execute("""
+                WITH items AS (
+                    SELECT i.account, i.state,
+                        CASE WHEN i.state='ready' AND NOT EXISTS (
+                            SELECT 1 FROM actions a WHERE a.account=i.account
+                            AND a.gmail_id=i.gmail_id AND a.action_type='LABEL' AND a.status='DONE'
+                        ) THEN COALESCE(json_extract(i.proposal, '$.importance'), 'NORMAL') END AS priority
+                    FROM scan_items i WHERE (? IS NULL OR i.account=?)
+                )
+                SELECT s.account, s.listed, COUNT(i.state) AS total,
+                       COUNT(CASE WHEN i.state!='pending' THEN 1 END) AS done,
+                       COUNT(CASE WHEN i.state='failed' THEN 1 END) AS failed,
+                       COUNT(priority) AS ready,
+                       COUNT(CASE WHEN priority='CRITICAL' THEN 1 END) AS critical,
+                       COUNT(CASE WHEN priority='IMPORTANT' THEN 1 END) AS important
+                FROM scans s LEFT JOIN items i ON i.account=s.account
+                WHERE (? IS NULL OR s.account=?) GROUP BY s.account
+            """, (account, account, account, account)).fetchall()
             days = db.execute("""
                 SELECT date(created_at, 'localtime') AS day, COUNT(DISTINCT actions.account || char(0) || gmail_id) AS n
                 FROM actions JOIN runs ON runs.id = actions.run_id
                 WHERE (? IS NULL OR runs.account=?) AND actions.status='DONE' AND runs.simulate=0 AND action_type='LABEL'
-                  AND date(created_at, 'localtime') >= date('now', 'localtime', '-29 days')
+                  AND date(created_at, 'localtime') >= date('now', 'localtime', '-89 days')
                 GROUP BY day
             """, (account, account)).fetchall()
             recent = db.execute("""
@@ -281,7 +313,10 @@ class Storage:
                 WHERE (? IS NULL OR r.account=?) AND r.simulate=0 GROUP BY r.id ORDER BY r.id DESC LIMIT 3
             """, (account, account)).fetchall()
         return {
-            "sorted": totals[0], "archived": totals[1],
+            "sorted": sum(box["sorted"] for box in boxes.values()),
+            "archived": sum(box["archived"] for box in boxes.values()),
+            "accounts": boxes, "categories": categories,
+            "scans": {row["account"]: dict(row) for row in scans},
             "daily": {row["day"]: row["n"] for row in days},
             "recent": [dict(row) for row in recent],
         }

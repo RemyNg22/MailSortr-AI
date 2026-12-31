@@ -1261,10 +1261,10 @@ function drawActivity() {
   }
   plot.append(svg("polyline", { points: days.map((d, i) => [x(i), y(d.value)].join(",")).join(" ") }));
   days.forEach(({ date, value }, i) => {
-    const dot = svg("circle", { cx: x(i), cy: y(value), r: count === 7 ? 5 : 3 });
+    const dot = svg("circle", { cx: x(i), cy: y(value), r: count === 7 ? 5 : count === 30 ? 3 : 1.5 });
     dot.append(svg("title", {}, labels[i]));
     plot.append(dot);
-    const stride = count === 7 ? 1 : width < 500 ? 8 : 5;
+    const stride = count === 7 ? 1 : Math.ceil(count * 54 / (width - left - 22));
     if ((count - 1 - i) % stride === 0) {
       const format = count === 7 ? { weekday: width < 400 ? "narrow" : "short" }
         : { day: "numeric", month: "numeric" };
@@ -1275,9 +1275,121 @@ function drawActivity() {
   chart.replaceChildren(plot);
 }
 
-async function loadDashboard() {
+let dashboardNames = new Map();
+let dashboardRequest = 0;
+let openingDashboard = false;
+
+function dashboardBoxes() {
+  const address = $("account-filter").value;
+  return accounts.filter(a => !address || a.address === address);
+}
+
+async function openSort(boxes, action = "", level = "") {
+  if (busy || correcting || openingDashboard) return;
+  if (!boxes.length) return selectTab("accounts");
+  openingDashboard = true;
   try {
-    summary = await api("/api/dashboard" + accountQuery());
+    const ids = boxes.map(a => a.key);
+    if (action === "review") {
+      await api("/api/scan/restore", { json: { accounts: ids } });
+    }
+    chosen = new Set(ids);
+    for (const input of $("mailbox-options").querySelectorAll("input")) {
+      input.checked = chosen.has(input.value);
+    }
+    syncSelection();
+    $("review-filter").value = "";
+    $("priority-filter").value = level;
+    page = 0;
+    await Promise.all([refreshScan(), loadProposals()]);
+    selectTab("sort");
+    if (action === "review") $("review").scrollIntoView();
+    if (action === "resume" && savedScan?.[ids[0]]) await onSort(true);
+  } catch (error) {
+    handleError(error);
+  } finally {
+    openingDashboard = false;
+  }
+}
+
+function dashboardButton(label, callback) {
+  const node = button(label, callback, "link needs-idle");
+  node.disabled = busy || correcting;
+  return node;
+}
+
+function meter(value, max, label) {
+  const bar = document.createElement("progress");
+  bar.max = max;
+  bar.value = value;
+  bar.setAttribute("aria-label", label);
+  return bar;
+}
+
+function dashboardRow(label, color = "") {
+  const row = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = label;
+  if (color) name.className = "mailbox " + color;
+  row.append(name);
+  return row;
+}
+
+function renderOverview() {
+  const boxes = dashboardBoxes();
+  const scans = summary.scans;
+  const count = key => boxes.reduce((sum, a) => sum + (scans[a.address]?.[key] || 0), 0);
+  const review = (key, label) => dashboardButton(label, () =>
+    openSort(boxes.filter(a => scans[a.address]?.[key]), "review", key === "ready" ? "" : key.toUpperCase()));
+  const pending = count("ready");
+  $("pending-count").textContent = pending.toLocaleString(lang);
+  $("pending-link").replaceChildren(pending ? review("ready", t("home.pending")) : t("home.pending"));
+  $("priority-links").replaceChildren();
+  for (const key of ["critical", "important"]) {
+    if (count(key)) $("priority-links").append(review(key,
+      (key === "critical" ? t("priority.CRITICAL") : t("priority.IMPORTANT")) + " · " + count(key).toLocaleString(lang)));
+  }
+  $("priorities").hidden = !$("priority-links").childElementCount;
+  $("go-sort").textContent = t(boxes.length ? "tab.sort" : "tab.accounts");
+  $("welcome").hidden = boxes.length && (summary.recent.length || boxes.some(a => scans[a.address]));
+  $("welcome").textContent = t(boxes.length ? "home.start" : "home.connect");
+  $("overview-boxes").hidden = !boxes.length;
+  $("box-stats").replaceChildren(...boxes.map(a => {
+    const row = dashboardRow(boxName(a), a.color || "teal");
+    const stats = summary.accounts[a.address];
+    const scan = scans[a.address];
+    const info = document.createElement("span");
+    info.textContent = ["sorted", "archived"].map(k =>
+      (k === "sorted" ? t("home.sorted") : t("home.archived")) + " " + (stats?.[k] || 0).toLocaleString(lang)).join(" · ");
+    row.append(info);
+    const status = document.createElement("small");
+    const paused = scan && (!scan.listed || scan.done < scan.total);
+    status.textContent = !scan ? t("home.connected") :
+      t(!scan.listed ? "scan.inventory" : paused ? "scan.paused" : "scan.finished", scan);
+    if (scan?.total && paused) status.append(meter(scan.done, scan.total, boxName(a)));
+    row.append(status);
+    if (paused) row.append(dashboardButton(t("scan.resume"), () => openSort([a], "resume")));
+    if (scan?.ready) row.append(dashboardButton(t("scan.review") + " (" + scan.ready + ")",
+      () => openSort([a], "review")));
+    return row;
+  }));
+  const counts = Object.entries(summary.categories).sort((a, b) => b[1] - a[1]);
+  $("distribution").hidden = !counts.length;
+  $("category-stats").replaceChildren(...counts.map(([id, n]) => {
+    const label = id === "UNSURE" ? t("category.unsure") : dashboardNames.get(id) || id;
+    const row = dashboardRow(label);
+    row.append(meter(n, summary.sorted, label), n.toLocaleString(lang));
+    return row;
+  }));
+}
+
+async function loadDashboard() {
+  const request = ++dashboardRequest;
+  try {
+    const data = await api("/api/dashboard" + accountQuery());
+    if (request !== dashboardRequest) return;
+    summary = data;
+    renderOverview();
     $("sorted").textContent = summary.sorted.toLocaleString(lang);
     $("archived").textContent = summary.archived.toLocaleString(lang);
     drawActivity();
@@ -1387,14 +1499,14 @@ async function loadPreferences() {
   $("suggest-categories").hidden = true;
   if (!appState?.config.valid) {
     $("add-category").hidden = true;
-    $("category-count").textContent = "—";
+    dashboardNames.clear();
     $("category-list").replaceChildren();
     $("preferences").replaceChildren();
     return;
   }
   try {
     const { config } = await api("/api/config");
-    $("category-count").textContent = config.categories.length;
+    dashboardNames = new Map(config.categories.map(c => [c.id, categoryLabel(c)]));
     $("add-category").hidden = $("review-add").hidden = config.categories.length >= 30;
     const defaults = await api("/api/defaults?language=" + config.language);
     $("suggest-categories").hidden = !missingCategories(config, defaults.config).length;
@@ -1447,7 +1559,7 @@ function selectTab(name) {
 }
 
 function wire() {
-  $("go-sort").addEventListener("click", () => selectTab("sort"));
+  $("go-sort").addEventListener("click", () => openSort(dashboardBoxes()));
   $("result-history").onclick = () => {
     $("account-filter").value = "";
     selectTab("history");
